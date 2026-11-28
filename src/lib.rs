@@ -21,9 +21,11 @@ mod workspace;
 // Match the compiler ABI; Dylint supplies and owns the actual driver.
 dylint_linting::dylint_library!();
 
-// Dylint loads this symbol using the compiler's Rust ABI.
 #[unsafe(no_mangle)]
-#[allow(clippy::no_mangle_with_rust_abi)]
+#[expect(
+    clippy::no_mangle_with_rust_abi,
+    reason = "Dylint loads this symbol using the compiler's Rust ABI"
+)]
 pub fn register_lints(_session: &rustc_session::Session, store: &mut rustc_lint::LintStore) {
     store.register_lints(&rules::lints());
     store.register_late_lint_pass(Box::new(|_| Box::<pass::KikiRules>::default()));
