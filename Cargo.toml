@@ -2,6 +2,7 @@
 name = "kiki-rs-dylint-rules"
 version = "0.1.0"
 edition = "2024"
+rust-version = "1.99"
 
 description = "Kiki's Dylint rules for Rust source organization."
 # documentation = "https://docs.rs/crate-name"
@@ -20,14 +21,14 @@ keywords = [
 ]
 
 include = [
-  "Cargo.toml",
-  "LICENSE*",
-  "README.md",
-  "benches/**",
-  "examples/**",
-  "rust-toolchain.toml",
-  "src/**",
-  "tests/**",
+  "/Cargo.toml",
+  "/LICENSE*",
+  "/README.md",
+  "/benches/**",
+  "/examples/**",
+  "/rust-toolchain.toml",
+  "/src/**",
+  "/tests/**",
 ]
 
 # Prevent accidental publishing for private/internal crates.
@@ -43,6 +44,9 @@ include = [
 # Optional cargo/tool metadata.
 [package.metadata.rust-analyzer]
 rustc_private = true
+
+[package.metadata.docs.rs]
+all-features = true
 
 # =============================================================================
 # Lints
@@ -144,9 +148,8 @@ missing_crate_level_docs = "allow"
 [features]
 default = []
 
-# Convenience aliases.
-all = []
-full = ["all"]
+# Enables every feature.
+full = []
 
 # Example:
 # serde = ["dep:serde"]
