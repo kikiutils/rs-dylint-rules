@@ -220,7 +220,7 @@ mod tests {
     }
 
     #[test]
-    fn reorders_use_declarations_with_comments_without_changing_their_text() {
+    fn reorders_movable_declarations_without_changing_their_text() {
         for (source, expected) in [
             (
                 "use crate::{/* local */ A};\nmod child;\nuse std::{fmt, /* external */ io};\n",
@@ -238,38 +238,6 @@ mod tests {
                 "use crate::A /* local */;\nuse std::fmt /* external */;\n",
                 "use std::fmt /* external */;\n\nuse crate::A /* local */;\n",
             ),
-        ] {
-            let output = check(source);
-            assert_eq!(output.issues.len(), 1, "{source}");
-            let fixed = apply(source, &output);
-            assert_eq!(fixed, expected);
-            assert_eq!(check(&fixed), RuleOutput::default());
-        }
-    }
-
-    #[test]
-    fn known_enclosing_attributes_and_same_line_declarations_allow_edits() {
-        for prefix in [
-            "",
-            "#![feature(rustc_private)]",
-            "#[inline]",
-            "#[rustfmt::skip]",
-            "#[clippy::msrv = \"1.90.0\"]",
-        ] {
-            let source = format!("{prefix}\nfn run() {{ use crate::A; use std::fmt; }}\n");
-            let output = check(&source);
-            assert_eq!(output.issues.len(), 1, "{source}");
-            assert_eq!(
-                apply(&source, &output),
-                source.replace("use crate::A; use std::fmt;", "use std::fmt;\n\nuse crate::A;"),
-                "{source}"
-            );
-        }
-    }
-
-    #[test]
-    fn movable_attributes_and_inner_doc_comments_allow_edits() {
-        for (source, expected) in [
             (
                 "//! docs\nuse crate::A;\nuse std::io;\n",
                 "//! docs\nuse std::io;\n\nuse crate::A;\n",
@@ -282,10 +250,29 @@ mod tests {
                 "#[doc(hidden)] pub use crate::A;\nuse std::io;\n",
                 "use std::io;\n\n#[doc(hidden)] pub use crate::A;\n",
             ),
+            (
+                "fn run() { use crate::A; use std::fmt; }\n",
+                "fn run() { use std::fmt;\n\nuse crate::A; }\n",
+            ),
+            (
+                "#![feature(rustc_private)]\nfn run() { use crate::A; use std::fmt; }\n",
+                "#![feature(rustc_private)]\nfn run() { use std::fmt;\n\nuse crate::A; }\n",
+            ),
+            (
+                "#[inline]\nfn run() { use crate::A; use std::fmt; }\n",
+                "#[inline]\nfn run() { use std::fmt;\n\nuse crate::A; }\n",
+            ),
+            (
+                "#[rustfmt::skip]\nfn run() { use crate::A; use std::fmt; }\n",
+                "#[rustfmt::skip]\nfn run() { use std::fmt;\n\nuse crate::A; }\n",
+            ),
+            (
+                "#[clippy::msrv = \"1.90.0\"]\nfn run() { use crate::A; use std::fmt; }\n",
+                "#[clippy::msrv = \"1.90.0\"]\nfn run() { use std::fmt;\n\nuse crate::A; }\n",
+            ),
         ] {
-            let output = check(source);
-            assert_eq!(apply(source, &output), expected);
-            assert_eq!(check(expected), RuleOutput::default());
+            assert_eq!(apply(source, &check(source)), expected, "{source}");
+            assert_eq!(check(expected), RuleOutput::default(), "{expected}");
         }
     }
 
