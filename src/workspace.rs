@@ -109,12 +109,6 @@ impl Workspace {
         Some((path, Self::range(&file, span)))
     }
 
-    pub(crate) fn locate_known(&self, cx: &LateContext<'_>, span: Span) -> Option<(&Path, TextRange)> {
-        let file = Self::file(cx, span)?;
-        let path = self.paths.get(&file.start_pos)?.as_ref()?;
-        Some((path, Self::range(&file, span)))
-    }
-
     pub(crate) fn module(&mut self, cx: &LateContext<'_>, span: Span, module: LocalModId) {
         let Some((path, range)) = self.locate(cx, span) else {
             return;

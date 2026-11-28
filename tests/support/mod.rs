@@ -3,7 +3,6 @@
 
 use std::process;
 
-use anyhow::Result;
 use pathkit::{
     SyncFsOps,
     path,
@@ -11,7 +10,7 @@ use pathkit::{
 use tempfile::TempDir;
 
 pub(crate) const LINTS: &[&str] = &[
-    "kiki_prefer_imported_apis",
+    "kiki_qualified_apis",
     "kiki_import_module_order",
     "kiki_statement_padding",
 ];
@@ -19,12 +18,12 @@ pub(crate) const LINTS: &[&str] = &[
 // Pinned so fixture builds stay reproducible.
 pub(crate) const ANYHOW_VERSION: &str = "=1.0.104";
 
-pub(crate) fn fixture(source: &str) -> Result<TempDir> {
+pub(crate) fn fixture(source: &str) -> anyhow::Result<TempDir> {
     fixture_with(source, &[])
 }
 
 // Creates a fixture crate with `src/lib.rs` plus extra files relative to the crate root.
-pub(crate) fn fixture_with(source: &str, files: &[(&str, &str)]) -> Result<TempDir> {
+pub(crate) fn fixture_with(source: &str, files: &[(&str, &str)]) -> anyhow::Result<TempDir> {
     let directory = tempfile::Builder::new().prefix("lint-fixture-").tempdir()?;
     // Fixtures share one target dir, and Cargo keys fingerprints and artifacts by package name
     // rather than fixture path; a shared name lets another fixture's newer build make this
@@ -63,7 +62,7 @@ pub(crate) fn cargo(directory: &TempDir) -> process::Command {
     command
 }
 
-pub(crate) fn behavior(directory: &TempDir) -> Result<()> {
+pub(crate) fn behavior(directory: &TempDir) -> anyhow::Result<()> {
     let output = cargo(directory)
         .args(["test", "--lib", "--message-format=short", "--quiet"])
         .output()?;
@@ -72,11 +71,11 @@ pub(crate) fn behavior(directory: &TempDir) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn run(directory: &TempDir, fix: bool, lint: &str) -> Result<process::Output> {
+pub(crate) fn run(directory: &TempDir, fix: bool, lint: &str) -> anyhow::Result<process::Output> {
     run_lints(directory, fix, &[lint])
 }
 
-pub(crate) fn run_lints(directory: &TempDir, fix: bool, lints: &[&str]) -> Result<process::Output> {
+pub(crate) fn run_lints(directory: &TempDir, fix: bool, lints: &[&str]) -> anyhow::Result<process::Output> {
     run_with_args(directory, fix, lints, &["--lib"])
 }
 
@@ -85,7 +84,7 @@ pub(crate) fn run_with_args(
     fix: bool,
     lints: &[&str],
     targets: &[&str],
-) -> Result<process::Output> {
+) -> anyhow::Result<process::Output> {
     let mut command = cargo(directory);
     let flags = std::iter::once("-A unused".to_owned())
         .chain(LINTS.iter().map(|lint| format!("-A {lint}")))
@@ -135,15 +134,15 @@ pub(crate) fn has_lint(output: &process::Output, lint: &str) -> bool {
     !diagnostics(output, lint).is_empty()
 }
 
-pub(crate) fn source(directory: &TempDir) -> Result<String> {
+pub(crate) fn source(directory: &TempDir) -> anyhow::Result<String> {
     read(directory, "src/lib.rs")
 }
 
-pub(crate) fn read(directory: &TempDir, relative: &str) -> Result<String> {
+pub(crate) fn read(directory: &TempDir, relative: &str) -> anyhow::Result<String> {
     Ok((path!(directory.path()) / relative).read_to_string_sync()?)
 }
 
-pub(crate) fn write(directory: &TempDir, relative: &str, content: &str) -> Result<()> {
+pub(crate) fn write(directory: &TempDir, relative: &str, content: &str) -> anyhow::Result<()> {
     let file = path!(directory.path()) / relative;
     if let Some(parent) = file.parent() {
         parent.create_dir_all_sync()?;
@@ -154,15 +153,15 @@ pub(crate) fn write(directory: &TempDir, relative: &str, content: &str) -> Resul
 }
 
 // Appends raw TOML sections to the fixture manifest.
-pub(crate) fn manifest(directory: &TempDir, toml: &str) -> Result<()> {
+pub(crate) fn manifest(directory: &TempDir, toml: &str) -> anyhow::Result<()> {
     let manifest = read(directory, "Cargo.toml")?;
     write(directory, "Cargo.toml", &format!("{manifest}\n{toml}\n"))
 }
 
-pub(crate) fn dependency(directory: &TempDir, entries: &str) -> Result<()> {
+pub(crate) fn dependency(directory: &TempDir, entries: &str) -> anyhow::Result<()> {
     manifest(directory, &format!("[dependencies]\n{entries}"))
 }
 
-pub(crate) fn anyhow(directory: &TempDir) -> Result<()> {
+pub(crate) fn anyhow(directory: &TempDir) -> anyhow::Result<()> {
     dependency(directory, &format!("anyhow=\"{ANYHOW_VERSION}\""))
 }

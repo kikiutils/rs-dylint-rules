@@ -2,7 +2,6 @@ use ra_ap_syntax::{
     AstNode,
     SyntaxKind,
     SyntaxNode,
-    TextRange,
     ast,
 };
 
@@ -98,64 +97,4 @@ pub(crate) fn protected_with(node: &SyntaxNode, extra_safe: impl Fn(&ast::Attr) 
             .filter_map(ast::Attr::cast)
             .any(|attribute| !attribute.meta().is_some_and(inert_meta) && !extra_safe(&attribute))
     })
-}
-
-fn derive_token_meta(meta: ast::Meta) -> Option<ast::TokenTreeMeta> {
-    let ast::Meta::TokenTreeMeta(meta) = meta else {
-        return None;
-    };
-
-    let path = meta
-        .path()?
-        .syntax()
-        .text()
-        .to_string()
-        .replace(char::is_whitespace, "");
-
-    matches!(
-        path.as_str(),
-        "derive" | "core::derive" | "std::derive" | "::core::derive" | "::std::derive"
-    )
-    .then_some(meta)
-}
-
-pub(crate) fn derive_list_meta(meta: ast::Meta) -> Option<(ast::TokenTree, TextRange, Vec<TextRange>)> {
-    let meta = derive_token_meta(meta)?;
-    let tree = meta.token_tree()?;
-    let left = tree.l_paren_token()?;
-    let right = tree.r_paren_token()?;
-    let inner = TextRange::new(left.text_range().end(), right.text_range().start());
-    let mut paths = Vec::new();
-    let mut start = None;
-    let mut end = None;
-    for element in tree
-        .syntax()
-        .children_with_tokens()
-        .filter(|element| inner.contains_range(element.text_range()))
-    {
-        if element.as_node().is_some() {
-            return None;
-        }
-
-        match element.kind() {
-            SyntaxKind::WHITESPACE | SyntaxKind::COMMENT | SyntaxKind::DOC_COMMENT => {},
-            SyntaxKind::COMMA => {
-                if let (Some(start), Some(end)) = (start.take(), end.take()) {
-                    paths.push(TextRange::new(start, end));
-                } else {
-                    return None;
-                }
-            },
-            _ => {
-                start.get_or_insert(element.text_range().start());
-                end = Some(element.text_range().end());
-            },
-        }
-    }
-
-    if let (Some(start), Some(end)) = (start, end) {
-        paths.push(TextRange::new(start, end));
-    }
-
-    Some((tree, inner, paths))
 }

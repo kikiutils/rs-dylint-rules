@@ -1,0 +1,148 @@
+use ra_ap_syntax::{
+    AstNode,
+    NodeOrToken,
+    SyntaxKind,
+    SyntaxNode,
+    TextRange,
+    ast,
+};
+
+use super::{
+    names,
+    policy::Api,
+};
+use crate::diagnostic::{
+    Diagnostic,
+    Edit,
+    Fix,
+    Issue,
+    RuleOutput,
+};
+
+pub(super) struct Access<'a> {
+    // From the path start to the end of the managed segment.
+    pub(super) range: TextRange,
+    pub(super) spelled: &'a str,
+    pub(super) api: &'a Api,
+    // The compiler-side conditions for writing the full path hold.
+    pub(super) fixable: bool,
+}
+
+pub(super) fn analyze(
+    root: &SyntaxNode,
+    mut accesses: Vec<Access<'_>>,
+    protected: &impl Fn(&SyntaxNode) -> bool,
+    type_import: &impl Fn(TextRange) -> Option<bool>,
+) -> RuleOutput {
+    accesses.sort_by_key(|access| access.range.start());
+    let mut output = RuleOutput::default();
+    for access in accesses {
+        let element = root.covering_element(access.range);
+        let Some(node) = element.as_node().cloned().or_else(|| element.parent()) else {
+            continue;
+        };
+
+        let mut text = String::new();
+        let mut commented = false;
+        for token in node
+            .descendants_with_tokens()
+            .filter_map(NodeOrToken::into_token)
+            .filter(|token| access.range.contains_range(token.text_range()))
+        {
+            match token.kind() {
+                SyntaxKind::WHITESPACE => {},
+                SyntaxKind::COMMENT => commented = true,
+                _ => text.push_str(token.text()),
+            }
+        }
+
+        // Generated code can reuse a span for other tokens.
+        if text != access.spelled {
+            continue;
+        }
+
+        let rewritable = access.fixable
+            && !commented
+            && !node.ancestors().any(|node| {
+                matches!(
+                    node.kind(),
+                    SyntaxKind::ATTR | SyntaxKind::MACRO_RULES | SyntaxKind::MACRO_DEF
+                )
+            })
+            && node
+                .ancestors()
+                .filter_map(ast::MacroCall::cast)
+                .all(|call| expression_macro(&call))
+            && !protected(&node)
+            && !names::shadowed(&node, access.api.root.name, type_import)
+            && !first_segment(access.spelled).is_some_and(|name| names::cfg_imported(&node, name));
+
+        output.issues.push(Issue {
+            diagnostics: vec![Diagnostic {
+                range: access.range,
+                message: access.api.message(),
+            }],
+            fix: rewritable.then(|| Fix {
+                edits: vec![Edit {
+                    range: access.range,
+                    replacement: access.api.full.clone(),
+                }],
+            }),
+        });
+    }
+
+    output
+}
+
+// Macros that parse their input as Rust expressions or patterns. Others may match
+// tokens literally, where a longer path stops matching. Identified by name only.
+const EXPRESSION_MACROS: &[&str] = &[
+    "assert",
+    "assert_eq",
+    "assert_ne",
+    "bail",
+    "anyhow",
+    "dbg",
+    "debug",
+    "debug_assert",
+    "debug_assert_eq",
+    "debug_assert_ne",
+    "ensure",
+    "eprint",
+    "eprintln",
+    "error",
+    "format",
+    "format_args",
+    "info",
+    "join",
+    "json",
+    "matches",
+    "panic",
+    "print",
+    "println",
+    "select",
+    "todo",
+    "trace",
+    "try_join",
+    "unimplemented",
+    "unreachable",
+    "vec",
+    "warn",
+    "write",
+    "writeln",
+];
+
+fn expression_macro(call: &ast::MacroCall) -> bool {
+    call.path()
+        .and_then(|path| path.segment())
+        .and_then(|segment| segment.name_ref())
+        .is_some_and(|name| EXPRESSION_MACROS.contains(&name.text()))
+}
+
+// The name the use site resolves through its own scope; `crate::`, `super::` and
+// `::` paths start elsewhere.
+fn first_segment(spelled: &str) -> Option<&str> {
+    let spelled = spelled.strip_prefix("self::").unwrap_or(spelled);
+    let first = spelled.split("::").next()?;
+    (!first.is_empty() && !matches!(first, "crate" | "super")).then_some(first)
+}

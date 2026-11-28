@@ -5,7 +5,7 @@ use rustc_lint_defs::Lint;
 use strum::VariantArray;
 
 mod import_module_order;
-mod prefer_imported_apis;
+mod qualified_apis;
 mod statement_padding;
 
 use crate::{
@@ -18,14 +18,14 @@ use crate::{
 // `cargo fix` reruns until stable, so it never changes the final result.
 #[derive(Clone, Copy, VariantArray)]
 pub(crate) enum Rule {
-    PreferImportedApis,
+    QualifiedApis,
     ImportModuleOrder,
     StatementPadding,
 }
 
 #[derive(Default)]
 pub(crate) struct Collectors {
-    prefer_imported_apis: prefer_imported_apis::collect::Collector,
+    qualified_apis: qualified_apis::collect::Collector,
     import_module_order: import_module_order::collect::Collector,
 }
 
@@ -36,16 +36,8 @@ impl Collectors {
         workspace: &mut Workspace,
         item: &'tcx hir::Item<'tcx>,
     ) {
-        self.prefer_imported_apis.check_item(cx, workspace, item);
+        self.qualified_apis.check_item(cx, workspace, item);
         self.import_module_order.check_item(cx, workspace, item);
-    }
-
-    pub(crate) fn check_foreign_item<'tcx>(&mut self, cx: &LateContext<'tcx>, item: &'tcx hir::ForeignItem<'tcx>) {
-        self.prefer_imported_apis.check_foreign_item(cx, item);
-    }
-
-    pub(crate) fn check_generic_param<'tcx>(&mut self, cx: &LateContext<'tcx>, param: &'tcx hir::GenericParam<'tcx>) {
-        self.prefer_imported_apis.check_generic_param(cx, param);
     }
 
     pub(crate) fn check_path<'tcx>(
@@ -55,27 +47,14 @@ impl Collectors {
         path: &hir::Path<'tcx>,
         id: hir::HirId,
     ) {
-        self.prefer_imported_apis.check_path(cx, workspace, path, id);
-    }
-
-    pub(crate) fn check_pat<'tcx>(&mut self, cx: &LateContext<'tcx>, pattern: &'tcx hir::Pat<'tcx>) {
-        self.prefer_imported_apis.check_pat(cx, pattern);
-    }
-
-    pub(crate) fn check_expr<'tcx>(
-        &mut self,
-        cx: &LateContext<'tcx>,
-        workspace: &mut Workspace,
-        expr: &'tcx hir::Expr<'tcx>,
-    ) {
-        self.prefer_imported_apis.check_expr(cx, workspace, expr);
+        self.qualified_apis.check_path(cx, workspace, path, id);
     }
 }
 
 impl Rule {
     pub(crate) fn lint(self) -> &'static Lint {
         match self {
-            Self::PreferImportedApis => prefer_imported_apis::KIKI_PREFER_IMPORTED_APIS,
+            Self::QualifiedApis => qualified_apis::KIKI_QUALIFIED_APIS,
             Self::ImportModuleOrder => import_module_order::KIKI_IMPORT_MODULE_ORDER,
             Self::StatementPadding => statement_padding::KIKI_STATEMENT_PADDING,
         }
@@ -83,7 +62,7 @@ impl Rule {
 
     pub(crate) fn help(self) -> &'static str {
         match self {
-            Self::PreferImportedApis => "import the API and use its prescribed name",
+            Self::QualifiedApis => "write the full API path",
             Self::ImportModuleOrder => "reorder import/module sections",
             Self::StatementPadding => "add a blank line",
         }
@@ -98,7 +77,7 @@ impl Rule {
         workspace: &Workspace,
     ) -> RuleOutput {
         match self {
-            Self::PreferImportedApis => collectors.prefer_imported_apis.analyze(cx, path, source, workspace),
+            Self::QualifiedApis => collectors.qualified_apis.analyze(cx, path, source, workspace),
             Self::ImportModuleOrder => collectors.import_module_order.analyze(path, source, workspace),
             Self::StatementPadding => statement_padding::analyze(source),
         }

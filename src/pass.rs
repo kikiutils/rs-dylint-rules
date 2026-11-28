@@ -45,24 +45,8 @@ impl<'tcx> LateLintPass<'tcx> for KikiRules {
         self.collectors.check_item(cx, &mut self.workspace, item);
     }
 
-    fn check_foreign_item(&mut self, cx: &LateContext<'tcx>, item: &'tcx hir::ForeignItem<'tcx>) {
-        self.collectors.check_foreign_item(cx, item);
-    }
-
-    fn check_generic_param(&mut self, cx: &LateContext<'tcx>, param: &'tcx hir::GenericParam<'tcx>) {
-        self.collectors.check_generic_param(cx, param);
-    }
-
     fn check_path(&mut self, cx: &LateContext<'tcx>, path: &hir::Path<'tcx>, id: hir::HirId) {
         self.collectors.check_path(cx, &mut self.workspace, path, id);
-    }
-
-    fn check_pat(&mut self, cx: &LateContext<'tcx>, pattern: &'tcx hir::Pat<'tcx>) {
-        self.collectors.check_pat(cx, pattern);
-    }
-
-    fn check_expr(&mut self, cx: &LateContext<'tcx>, expr: &'tcx hir::Expr<'tcx>) {
-        self.collectors.check_expr(cx, &mut self.workspace, expr);
     }
 
     fn check_crate_post(&mut self, cx: &LateContext<'tcx>) {

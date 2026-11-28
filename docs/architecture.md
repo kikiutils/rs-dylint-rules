@@ -12,7 +12,7 @@
 
 - 所有規則共用一個 late lint pass。HIR 事件分派給需要的規則 collector，只記錄 rustc 語意（解析結果、module 歸屬、cfg 啟用狀態）；crate 結束時才逐檔讀取原文並執行各規則的分析。
 - 分析層依原文 CST、原文文字與 compiler facts 產生診斷與 edits。純語法的 `statement_padding` 不需要 facts。
-- attribute 保護為各規則共用，各規則仍各自決定修改政策；derive 身分／helper 登記供 `prefer_imported_apis` 辨識 derive 與其 helpers。
+- attribute 保護為各規則共用，各規則仍各自決定修改政策；derive 身分／helper 登記供 `qualified_apis` 辨識 derive 與其 helpers。
 - 整合測試以實際 fixture crate 執行 Dylint，判讀 JSON 診斷與套用修正後的原文。
 
 ## 規則順序
@@ -24,7 +24,7 @@
 語意以 rustc 為準；`ra_ap_syntax` 僅解析原文 CST，不建立 rust-analyzer 語意資料庫，也不自行探索模組關係。
 
 1. Dylint 以相同 nightly 的 driver 執行 Cargo 分析，rustc 決定 target、features 與 cfg 下實際載入的來源。
-2. 收集階段記錄模組來源與各規則需要的 facts。工作目錄只 canonicalize 一次，僅納入位於該目錄內的實體來源。facts 依實體路徑分檔，每筆保留 module 與 HirId；分析前逐筆檢查來源是否屬於該模組。
+2. 收集階段記錄模組來源與各規則需要的 facts。工作目錄只 canonicalize 一次，僅納入位於該目錄內的實體來源。facts 依實體路徑分檔，每筆保留所屬 module；分析前逐筆檢查來源是否屬於該模組。
 3. crate 結束時逐檔讀取並解析原文，每個路徑只處理一次，再依規則順序分析與 emit。
 4. 所有診斷統一以標準 rustc lint 與 `MachineApplicable` multipart suggestions 輸出；指定 `--fix` 時由 Cargo fix 套用。
 
@@ -42,7 +42,7 @@
 - 僅處理 canonicalize 後位於 compiler 工作目錄內、已登記為 module 原始定義檔的實體來源。不依固定目錄、`.rs` 副檔名或 Git 忽略規則篩選。
 - 獨立 `include!` item／expression 片段不屬於模組原始定義檔，因此略過。compiler facts 另須符合該檔案的 module 歸屬。
 - `statement_padding` 檢查已載入模組檔案的整份 CST，包含其中 cfg 停用的程式碼；不因此載入停用的外部模組檔案。其他規則的診斷根據啟用中的 compiler facts；imports 排序可將原文即可確定分類的停用宣告一併原樣搬移，但不單獨診斷它們。停用項目不列為 unresolved。
-- rustdoc 程式碼區塊、巨集輸入 token trees 與展開產物不直接當成一般原始程式碼分析；`prefer_imported_apis` 可依 rustc 已解析且精確對應原始輸入的 facts 處理巨集參數 API 路徑，不自行推斷其他 tokens 的語意。原始巨集呼叫與 derive 的處理方式見各規則文件。
+- rustdoc 程式碼區塊、巨集輸入 token trees 與展開產物不直接當成一般原始程式碼分析；`qualified_apis` 可依 rustc 已解析、且原文 tokens 與解析路徑一致的 facts 處理巨集參數中的 API 路徑，不自行推斷其他 tokens 的語意。原始巨集呼叫與 derive 的處理方式見各規則文件。
 
 ## 診斷層級
 
@@ -52,17 +52,17 @@
 
 - 相同實體範圍被不同 module 載入時，語意規則可提供診斷但不提供 fix；純語法的 `statement_padding` 不受這項限制。一般 inline module 的範圍不同，不會因此停用語意規則的 fix。
 - 語意規則共用已知 builtin／tool attribute 安全清單（另含不讀取 derive 的 serde_with `skip_serializing_none`，以及原樣保留函式本體的 `tokio::test`／`tokio::main`）；`cfg_attr` 遞迴檢查所有分支，未知 attributes 保留屏障。derive helpers 另要求相同 item 有對應的已解析 derive。僅補空行的 `statement_padding` 不使用這項 attribute 判定。
-- `prefer_imported_apis` 的路徑替換另以 compiler-resolved derive facts 放行已知 derive／helper，包含 `cfg_attr` 包住的 derive 與其 helpers；這不放寬未知 attribute macro。imports 排序則僅放行原樣附著的 cfg／不含 expect 的 lint attributes，依修改操作分別判斷安全性。
+- `qualified_apis` 的路徑替換另以 compiler-resolved derive facts 放行已知 derive／helper，包含 `cfg_attr` 包住的 derive 與其 helpers；這不放寬未知 attribute macro。imports 排序則僅放行原樣附著的 cfg／不含 expect 的 lint attributes，依修改操作分別判斷安全性。
 - API 家族對共享 re-exports 依 DefId 與來源 crate 篩選；std／core 替代路徑有明確優先級，不以宣告迭代順序決定衝突政策。
-- 標準 Result → anyhow Result 這類來源替換區分原 API 與目標 binding 的身分，不覆蓋或移除舊 binding；短名衝突時先使用完整路徑，不能把相同文字名稱當成相同型別定義。尚未載入 metadata 的直接依賴可依確切 `--extern` 名稱新增 import，但不以未知 DefId 當作既有 binding 的相等依據。
-- 搬移或拆分 imports 仍須保留各規則的註解、cfg、名稱解析與 `expect` 保護。安全 attribute 不代表可以任意搬移帶 attributes 的 item。
+- `qualified_apis` 只把使用點改寫成完整路徑；路徑開頭的依賴缺少時由使用者補上，`std`／`alloc` 則須已可使用；路徑開頭的名稱不得被使用點所在 block 與 module 的同名項目或 import 遮蔽。
+- 搬移 imports 仍須保留註解、cfg、名稱解析與 `expect` 保護。安全 attribute 不代表可以任意搬移帶 attributes 的 item。
 
 ## 自動修正
 
 - 可安全套用的 edits 以 `MachineApplicable` multipart suggestions 提供，由 `cargo dylint --fix` 交給 Cargo fix 套用；規則不直接寫檔。
-- `prefer_imported_apis` 只改使用點並新增 imports，既有 `use` 不修改；決策、插入位置與名稱安全條件見[規則文件](rules/prefer-imported-apis.md#auto-fix)。
+- `qualified_apis` 只改使用點，不新增或修改 `use`；修正條件見[規則文件](rules/qualified-apis.md#auto-fix)。
 - 無法確認安全的修正不提供 suggestion。未產生診斷或未提供修正，可能是支援範圍、安全條件或執行失敗所致，不代表程式碼符合規則或屬於政策例外。
-- 排版交給使用者的 rustfmt；規則不呼叫 rustfmt 或 Clippy。`prefer_imported_apis` 新增 import 時只附上 LF 換行；舊 imports 的 unused 清理由 rustc 處理，合併與排序交給其他規則及 rustfmt。其他規則的原文保留方式見各規則文件。建議流程為 Dylint → 既有 fmt/lint。
+- 排版交給使用者的 rustfmt；規則不呼叫 rustfmt 或 Clippy。`qualified_apis` 改寫後留下的未使用 imports 由 rustc 處理，imports 排序交給 `import_module_order` 與 rustfmt。其他規則的原文保留方式見各規則文件。建議流程為 Dylint → 既有 fmt/lint。
 
 ## 執行限制
 

@@ -6,7 +6,7 @@
 
 | 規則 | lint 名稱 | 狀態 | Auto-fix |
 | --- | --- | --- | --- |
-| [prefer-imported-apis](prefer-imported-apis.md) | `kiki_prefer_imported_apis` | 已實作 | 直接名稱／指定 namespace 路徑修正與 import 新增／重用；違規 leaf aliases、公開 re-export 與 glob 僅診斷 |
+| [qualified-apis](qualified-apis.md) | `kiki_qualified_apis` | 已實作 | 改寫成完整路徑（缺少的依賴由使用者補上）；被遮蔽、受屏障保護、含註解、cfg import 或位於非運算式巨集內時僅診斷 |
 | [import-module-order](import-module-order.md) | `kiki_import_module_order` | 已實作 | 可安全重排的連續區段；其餘違規僅診斷 |
 | [statement-padding](statement-padding.md) | `kiki_statement_padding` | 已實作 | 補上缺少的空行；同一行相鄰元素僅診斷 |
 | [prefer-imported-paths](prefer-imported-paths.md) | —（未註冊） | 草案，尚未實作 | 尚未提供 |

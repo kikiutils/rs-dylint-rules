@@ -1,20 +1,18 @@
 use std::process;
 
-use anyhow::Result;
-
 mod support;
 
-const SOURCE: &str = r#"pub mod nested {
+const SOURCE: &str = r"pub mod nested {
     use crate::nested::Value as Local;
     use std::fmt;
     pub struct Value;
-    pub fn error() -> anyhow::Error { anyhow::anyhow!("error") }
+    pub fn error() -> Result<(), fmt::Error> { Ok(()) }
 }
-"#;
+";
 
 // All rules share one lint pass; enabling them together must not change any rule's output.
 #[test]
-fn inline_module_diagnostics_match_when_rules_are_enabled_together() -> Result<()> {
+fn inline_module_diagnostics_match_when_rules_are_enabled_together() -> anyhow::Result<()> {
     let directory = support::fixture(SOURCE)?;
     support::anyhow(&directory)?;
     let combined = support::run_lints(&directory, false, support::LINTS)?;
@@ -43,7 +41,7 @@ fn inline_module_diagnostics_match_when_rules_are_enabled_together() -> Result<(
 }
 
 #[test]
-fn combined_fixes_converge_and_are_idempotent() -> Result<()> {
+fn combined_fixes_converge_and_are_idempotent() -> anyhow::Result<()> {
     let directory = support::fixture(SOURCE)?;
     support::anyhow(&directory)?;
     for _ in 0..4 {
@@ -59,16 +57,15 @@ fn combined_fixes_converge_and_are_idempotent() -> Result<()> {
     let fixed = support::source(&directory)?;
     assert_eq!(
         fixed,
-        r#"pub mod nested {use anyhow::anyhow;
-
+        r"pub mod nested {
     use std::fmt;
 
 use crate::nested::Value as Local;
     pub struct Value;
 
-    pub fn error() -> anyhow::Error { anyhow!("error") }
+    pub fn error() -> anyhow::Result<(), fmt::Error> { Ok(()) }
 }
-"#
+"
     );
 
     let output = support::run_lints(&directory, false, support::LINTS)?;

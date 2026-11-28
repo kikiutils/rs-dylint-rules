@@ -17,7 +17,6 @@ use crate::workspace::{
 
 pub(crate) struct Fact<T> {
     pub(crate) range: TextRange,
-    pub(crate) id: HirId,
     pub(crate) module: LocalModId,
     pub(crate) value: T,
 }
@@ -40,7 +39,6 @@ impl<T> Facts<T> {
 
         self.files.entry(path).or_default().push(Fact {
             range,
-            id,
             module: cx.tcx.parent_module(id),
             value,
         });
