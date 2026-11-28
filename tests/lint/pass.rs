@@ -1,6 +1,6 @@
 use std::process;
 
-mod support;
+use crate::support;
 
 const SOURCE: &str = r"pub mod nested {
     use crate::nested::Value as Local;
@@ -14,7 +14,7 @@ const SOURCE: &str = r"pub mod nested {
 #[test]
 fn inline_module_diagnostics_match_when_rules_are_enabled_together() -> anyhow::Result<()> {
     let directory = support::fixture(SOURCE)?;
-    support::anyhow(&directory)?;
+    support::dependency(&directory, support::ANYHOW)?;
     let combined = support::run_lints(&directory, false, support::LINTS)?;
     assert!(combined.status.success(), "{combined:?}");
     for lint in support::LINTS {
@@ -43,7 +43,7 @@ fn inline_module_diagnostics_match_when_rules_are_enabled_together() -> anyhow::
 #[test]
 fn combined_fixes_converge_and_are_idempotent() -> anyhow::Result<()> {
     let directory = support::fixture(SOURCE)?;
-    support::anyhow(&directory)?;
+    support::dependency(&directory, support::ANYHOW)?;
     for _ in 0..4 {
         let output = support::run_lints(&directory, true, support::LINTS)?;
         assert!(output.status.success(), "{output:?}");

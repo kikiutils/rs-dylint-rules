@@ -6,7 +6,7 @@
 
 `kiki-rs-dylint-rules` 是單一 Dylint 動態規則庫，產物為 `cdylib`，不提供獨立執行檔或 compiler driver。檢查與自動修正使用 `cargo dylint`／`cargo dylint --fix`。
 
-各規則的 lint 名稱、實作狀態與 auto-fix 支援程度見[規則索引](rules/README.md)。本文件集中說明已實作規則的共用機制；草案的設計與未決事項留在各規則文件。
+各規則的 lint 名稱、實作狀態與 auto-fix 支援程度見[規則索引](rules/README.md)。本文件集中說明已實作規則的共用機制。
 
 ## 分層
 
@@ -52,10 +52,10 @@
 
 - 相同實體範圍被不同 module 載入時，語意規則可提供診斷但不提供 fix；純語法的 `statement_padding` 不受這項限制。一般 inline module 的範圍不同，不會因此停用語意規則的 fix。
 - 語意規則共用已知 builtin／tool attribute 安全清單（另含不讀取 derive 的 serde_with `skip_serializing_none`，以及原樣保留函式本體的 `tokio::test`／`tokio::main`）；`cfg_attr` 遞迴檢查所有分支，未知 attributes 保留屏障。derive helpers 另要求相同 item 有對應的已解析 derive。僅補空行的 `statement_padding` 不使用這項 attribute 判定。
-- `qualified_apis` 的路徑替換另以 compiler-resolved derive facts 放行已知 derive／helper，包含 `cfg_attr` 包住的 derive 與其 helpers；這不放寬未知 attribute macro。imports 排序則僅放行原樣附著的 cfg／不含 expect 的 lint attributes，依修改操作分別判斷安全性。
+- `qualified_apis` 的路徑替換另以 compiler-resolved derive facts 放行已知 derive／helper，包含 `cfg_attr` 包住的 derive 與其 helpers；這不放寬未知 attribute macro。imports 排序則僅放行原樣附著的 cfg、lint（含 `expect`）與 `doc` attributes，依修改操作分別判斷安全性。
 - API 家族對共享 re-exports 依 DefId 與來源 crate 篩選；std／core 替代路徑有明確優先級，不以宣告迭代順序決定衝突政策。
 - `qualified_apis` 只把使用點改寫成完整路徑；路徑開頭的依賴缺少時由使用者補上，`std`／`alloc` 則須已可使用；路徑開頭的名稱不得被使用點所在 block 與 module 的同名項目或 import 遮蔽。
-- 搬移 imports 仍須保留註解、cfg、名稱解析與 `expect` 保護。安全 attribute 不代表可以任意搬移帶 attributes 的 item。
+- 搬移 imports 仍須保留註解、cfg 與名稱解析；attributes 隨宣告原樣搬移。安全 attribute 不代表可以任意搬移帶 attributes 的 item。
 
 ## 自動修正
 

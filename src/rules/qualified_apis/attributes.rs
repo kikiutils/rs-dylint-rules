@@ -5,45 +5,8 @@ use ra_ap_syntax::{
     TextRange,
     ast,
 };
-use rustc_hir as hir;
-use rustc_lint::LateContext;
-use rustc_span::{
-    Span,
-    hygiene::{
-        ExpnKind,
-        MacroKind,
-    },
-};
 
-use super::derives;
 use crate::syntax;
-
-// Derive expansions surface as impls whose expansion data names the derive and
-// its call site, which is the derive path inside the original attribute. Derives
-// on macro-generated items have a generated call site and are skipped.
-pub(super) fn derive(
-    cx: &LateContext<'_>,
-    item: &hir::Item<'_>,
-) -> Option<(Span, hir::HirId, &'static [&'static str])> {
-    if !matches!(item.kind, hir::ItemKind::Impl(_)) {
-        return None;
-    }
-
-    let expansion = item.span.ctxt().outer_expn_data();
-    if !matches!(expansion.kind, ExpnKind::Macro(MacroKind::Derive, _)) || expansion.call_site.from_expansion() {
-        return None;
-    }
-
-    let definition = expansion.macro_def_id?;
-    let helpers = derives::helpers(
-        cx.tcx.item_name(definition).as_str(),
-        cx.tcx.crate_name(definition.krate).as_str(),
-        cx.tcx.is_builtin_derived(item.owner_id.to_def_id()),
-    )?;
-
-    // The generated impl sits in the module of the deriving item.
-    Some((expansion.call_site, item.hir_id(), helpers))
-}
 
 // Replacing a path keeps the item and attribute order, so known derives and their
 // helpers are safe; unknown attribute macros may read the tokens literally.
@@ -138,23 +101,11 @@ fn derive_list(meta: &ast::Meta) -> Option<Vec<TextRange>> {
 
 #[cfg(test)]
 mod tests {
-    use ra_ap_syntax::{
-        AstNode,
-        ast,
-    };
-
-    use crate::test_support::parse;
+    use crate::test_support::name_ref;
 
     fn protected(attributes: &str) -> bool {
         let source = format!("{attributes}\npub struct Value {{ field: JsonValue }}");
-        let root = parse(&source);
-        let name = root
-            .descendants()
-            .filter_map(ast::NameRef::cast)
-            .find(|name| name.text() == "JsonValue")
-            .unwrap_or_else(|| panic!("missing field type"));
-
-        super::protected(name.syntax(), &|range| match &source[range] {
+        super::protected(&name_ref(&source, "JsonValue"), &|range| match &source[range] {
             "serde::Serialize" => Some(&["serde"]),
             "Debug" => Some(&[]),
             _ => None,

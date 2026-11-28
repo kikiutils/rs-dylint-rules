@@ -75,7 +75,7 @@ fn normalized(text: &str) -> String {
     text.strip_prefix('\u{feff}').unwrap_or(text).replace("\r\n", "\n")
 }
 
-fn parse(text: &str, edition: Edition) -> anyhow::Result<SourceFile> {
+pub(crate) fn parse(text: &str, edition: Edition) -> anyhow::Result<SourceFile> {
     // Preserve original byte offsets, including BOM and CRLF, for rustc spans.
     let padded;
     let input = if let Some(rest) = text.strip_prefix('\u{feff}') {

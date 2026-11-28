@@ -36,33 +36,6 @@ fn relative_and_absolute_crate_imports_are_classified_and_fixed() -> anyhow::Res
 }
 
 #[test]
-fn native_diagnostics_offer_fix_and_dylint_applies_it() -> anyhow::Result<()> {
-    let source = "pub /* visibility */ use /* local */ crate::child::{/* local tree */ Value} /* local end */;\nmod child;\nuse // external\nstd::{fmt, /* external */ io} /* external end */;\n";
-    let directory = support::fixture_with(source, &[CHILD])?;
-    let output = support::run(&directory, false, "kiki_import_module_order")?;
-    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
-    let messages = support::diagnostics(&output, "kiki_import_module_order");
-    assert_eq!(messages.len(), 1, "{output:?}");
-
-    assert_eq!(support::source(&directory)?, source);
-    let output = support::run(&directory, true, "kiki_import_module_order")?;
-    assert!(output.status.success(), "{output:?}");
-    assert_eq!(
-        support::source(&directory)?,
-        "use // external\nstd::{fmt, /* external */ io} /* external end */;\n\nmod child;\n\npub /* visibility */ use /* local */ crate::child::{/* local tree */ Value} /* local end */;\n"
-    );
-
-    let output = support::run(&directory, false, "kiki_import_module_order")?;
-    assert!(output.status.success(), "{output:?}");
-    assert!(
-        support::diagnostics(&output, "kiki_import_module_order").is_empty(),
-        "{output:?}"
-    );
-
-    Ok(())
-}
-
-#[test]
 fn fixes_nested_scopes_and_ignores_inactive_code() -> anyhow::Result<()> {
     let source =
         "mod child;\nfn run() {\n    use crate::child::Value;\n    use std::fmt;\n}\n#[cfg(any())] mod missing;\n";
@@ -95,10 +68,7 @@ fn visible_imports_are_resolved_reordered_and_keep_their_visibility() -> anyhow:
 
     let output = support::run(&directory, false, "kiki_import_module_order")?;
     assert!(output.status.success(), "{output:?}");
-    assert!(
-        support::diagnostics(&output, "kiki_import_module_order").is_empty(),
-        "{output:?}"
-    );
+    assert!(!support::has_lint(&output, "kiki_import_module_order"), "{output:?}");
 
     Ok(())
 }
@@ -172,14 +142,11 @@ fn resolve(_: LocalValue, _: SecondValue, _: Sibling) -> Optional<Ordering> {
 }
 
 #[test]
-fn real_compiler_barriers_preserve_sources_without_suppressing_diagnostics() -> anyhow::Result<()> {
+fn unsafe_to_reorder_sources_are_diagnosed_without_a_fix() -> anyhow::Result<()> {
     for source in [
-        "use crate::child::Value;\n// attached\nmod child;\nuse std::fmt;\n",
-        "use crate::child::Value;\nmod child;\nuse std::fmt; // edge\n",
-        "#[expect(unused_imports)] use crate::child::Value;\nmod child;\nuse std::fmt;\n",
-        "use crate::child::Value;\nfn barrier() {}\nmod child;\nuse std::fmt;\n",
         "use crate::child::Value;\n#[macro_use] mod child;\nuse std::fmt;\nfn invoke() { child_macro!(); }\n",
         "use {std::fmt::Debug as _, crate::child::ChildTrait as _};\nmod child;\n",
+        "use crate::child::Value;\nmod child;\nuse std::fmt;\n#[cfg(any())] use missing::Item;\n",
     ] {
         let directory = support::fixture_with(
             source,

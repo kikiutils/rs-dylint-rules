@@ -1,16 +1,28 @@
 use ra_ap_syntax::{
     AstNode,
     Edition,
-    SourceFile,
     SyntaxNode,
+    ast,
 };
 
 use crate::diagnostic::RuleOutput;
 
 pub(crate) fn parse(source: &str) -> SyntaxNode {
-    let parsed = SourceFile::parse(source, Edition::Edition2024);
-    assert!(parsed.errors().is_empty(), "{:?}", parsed.errors());
-    parsed.tree().syntax().clone()
+    match crate::source::parse(source, Edition::Edition2024) {
+        Ok(parsed) => parsed.syntax().clone(),
+        Err(error) => panic!("{error}"),
+    }
+}
+
+// The first name reference spelled `name`; the returned node keeps the tree alive.
+pub(crate) fn name_ref(source: &str, name: &str) -> SyntaxNode {
+    parse(source)
+        .descendants()
+        .filter_map(ast::NameRef::cast)
+        .find(|reference| reference.text() == name)
+        .unwrap_or_else(|| panic!("missing {name} in {source}"))
+        .syntax()
+        .clone()
 }
 
 pub(crate) fn apply(source: &str, output: &RuleOutput) -> String {
@@ -18,7 +30,7 @@ pub(crate) fn apply(source: &str, output: &RuleOutput) -> String {
         .issues
         .iter()
         .filter_map(|issue| issue.fix.as_ref())
-        .flat_map(|fix| &fix.edits)
+        .flatten()
         .collect();
 
     edits.sort_by_key(|edit| std::cmp::Reverse(edit.range.start()));

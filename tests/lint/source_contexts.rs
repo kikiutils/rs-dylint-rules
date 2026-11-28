@@ -1,4 +1,4 @@
-mod support;
+use crate::support;
 
 #[test]
 fn semantic_rules_preserve_shared_sources_while_padding_can_fix_them() -> anyhow::Result<()> {
@@ -22,7 +22,7 @@ pub fn expression() -> u8 { include!("expression.rs") }
         &[("src/shared.rs", shared), ("src/expression.rs", fragment)],
     )?;
 
-    support::anyhow(&directory)?;
+    support::dependency(&directory, support::ANYHOW)?;
     for lint in support::LINTS.iter().filter(|lint| **lint != "kiki_statement_padding") {
         let output = support::run(&directory, true, lint)?;
         assert!(output.status.success(), "{lint}: {output:?}");
@@ -69,7 +69,7 @@ fn bom_offsets_point_at_the_original_tokens_and_fixes_preserve_the_prefix() -> a
         assert!(output.status.success(), "{output:?}");
         assert_eq!(
             support::source(&directory)?,
-            source.replace("pub fn second", &format!("{newline}pub fn second"))
+            source.replace("pub fn second", "\npub fn second")
         );
     }
 

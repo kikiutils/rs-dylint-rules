@@ -20,33 +20,23 @@ use crate::{
 };
 
 fn origin(resolution: Res) -> Option<Group> {
-    let Res::Def(_, definition) = resolution else {
-        return None;
-    };
-
-    Some(if definition.is_local() {
-        Group::Local
-    } else {
-        Group::External
-    })
+    resolution
+        .opt_def_id()
+        .map(|id| if id.is_local() { Group::Local } else { Group::External })
 }
 
-#[derive(Clone, Copy, PartialEq)]
-enum Kind {
-    Import(Option<Group>),
-    Module,
-}
-
+// Imports record their group, or None when it is unknown; modules are recorded
+// only to mark their source range as active.
 #[derive(Default)]
 pub(crate) struct Collector {
-    facts: Facts<Kind>,
+    facts: Facts<Option<Group>>,
 }
 
 impl Collector {
     pub(crate) fn check_item(&mut self, cx: &LateContext<'_>, workspace: &mut Workspace, item: &hir::Item<'_>) {
         match item.kind {
             hir::ItemKind::Use(tree) => self.import(cx, workspace, &tree, item.hir_id()),
-            hir::ItemKind::Mod(name, _) => self.facts.record(cx, workspace, name.span, item.hir_id(), Kind::Module),
+            hir::ItemKind::Mod(name, _) => self.facts.record(cx, workspace, name.span, item.hir_id(), None),
             _ => {},
         }
     }
@@ -74,8 +64,7 @@ impl Collector {
                 None => None,
             };
 
-            self.facts
-                .record(cx, workspace, segment.ident.span, id, Kind::Import(group));
+            self.facts.record(cx, workspace, segment.ident.span, id, group);
         }
 
         if let hir::UseKind::Nested { items } = tree.kind {
@@ -98,10 +87,7 @@ impl Collector {
             root,
             &|path| {
                 let range = path.segment()?.name_ref()?.syntax().text_range();
-                match imports.get(&range) {
-                    Some(Some(Kind::Import(group))) => *group,
-                    _ => None,
-                }
+                imports.get(&range).copied().flatten().flatten()
             },
             &|node| active.contains(node),
         )

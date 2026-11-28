@@ -1,3 +1,5 @@
+use std::collections::hash_map::Entry;
+
 use kikiutils::types::fx_collections::FxHashMap;
 use rustc_hir::def::{
     DefKind,
@@ -18,23 +20,17 @@ mod families;
 use self::families::{
     FAMILIES,
     Family,
-    Members,
 };
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq)]
 pub(super) struct Api {
-    // Written by fixes.
     pub(super) full: String,
     // Trailing path that use sites must spell; `None` rejects every spelling.
     pub(super) tail: Option<String>,
-    pub(super) root: Root,
-}
-
-// The crate that `full` starts with; `krate` is the loaded crate, when known.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct Root {
-    pub(super) name: &'static str,
-    pub(super) krate: Option<CrateNum>,
+    // The crate that `full` starts with.
+    pub(super) root: &'static str,
+    // Whether a fix may start with `root::`.
+    pub(super) root_available: bool,
 }
 
 impl Api {
@@ -68,9 +64,8 @@ impl Catalog {
     pub(super) fn build(cx: &LateContext<'_>) -> Self {
         let mut catalog = Self::default();
         for family in FAMILIES {
-            let name = family.module.split("::").next().unwrap_or_default();
             for &krate in cx.tcx.crates(()) {
-                if cx.tcx.crate_name(krate).as_str() == name {
+                if cx.tcx.crate_name(krate).as_str() == family.krate() {
                     catalog.family(cx, krate, family);
                 }
             }
@@ -99,10 +94,8 @@ impl Catalog {
         let api = Api {
             full: "anyhow::Result".to_owned(),
             tail: None,
-            root: Root {
-                name: "anyhow",
-                krate: None,
-            },
+            root: "anyhow",
+            root_available: true,
         };
 
         self.select(definition, api, 0);
@@ -114,42 +107,31 @@ impl Catalog {
             index: CRATE_DEF_INDEX,
         };
 
-        if let Some(module) = resolve(cx, root, family.module) {
-            self.members(cx, krate, module, family, "");
-        }
-    }
+        let Some(module) = resolve(cx, root, family.module) else {
+            return;
+        };
 
-    fn members(&mut self, cx: &LateContext<'_>, krate: CrateNum, module: DefId, family: &'static Family, nested: &str) {
+        // Fixes always write out other crates: a missing, renamed or re-export-only
+        // dependency must then be declared directly. std cannot be added that way, so
+        // it must already be a direct dependency; core is always in the extern prelude.
+        let root_available =
+            family.krate() != "std" || matches!(cx.tcx.extern_crate(krate), Some(entry) if entry.is_direct());
+
         for child in cx.tcx.module_children(module) {
             let Res::Def(kind, definition) = child.res else {
                 continue;
             };
 
-            if !child.vis.is_public() {
-                continue;
-            }
-
             let name = child.ident.name.as_str();
-            if matches!(family.members, Members::Channel)
-                && kind == DefKind::Mod
-                && name == "error"
-                && nested.is_empty()
-            {
-                self.members(cx, krate, definition, family, "error::");
-                continue;
-            }
-
-            if !family.members.selects(kind, name, definition.krate == krate) {
+            if !child.vis.is_public() || !family.members.selects(kind, name, definition.krate == krate) {
                 continue;
             }
 
             let api = Api {
-                full: format!("{}::{nested}{name}", family.module),
-                tail: Some(format!("{}::{nested}{name}", family.spelling)),
-                root: Root {
-                    name: family.module.split("::").next().unwrap_or_default(),
-                    krate: Some(krate),
-                },
+                full: format!("{}::{name}", family.module),
+                tail: Some(format!("{}::{name}", family.spelling())),
+                root: family.krate(),
+                root_available,
             };
 
             self.select(definition, api, family.priority);
@@ -157,21 +139,26 @@ impl Catalog {
     }
 
     fn select(&mut self, definition: DefId, api: Api, priority: u8) {
-        self.apis
-            .entry(definition)
-            .and_modify(|selected| {
+        match self.apis.entry(definition) {
+            Entry::Vacant(entry) => {
+                entry.insert(Selection {
+                    priority,
+                    api: Some(api),
+                });
+            },
+            Entry::Occupied(mut entry) => {
+                let selected = entry.get_mut();
                 if priority < selected.priority {
-                    selected.priority = priority;
-                    selected.api = Some(api.clone());
+                    *selected = Selection {
+                        priority,
+                        api: Some(api),
+                    };
                 } else if priority == selected.priority && selected.api.as_ref() != Some(&api) {
                     // Ambiguous policies must never depend on family iteration order.
                     selected.api = None;
                 }
-            })
-            .or_insert(Selection {
-                priority,
-                api: Some(api),
-            });
+            },
+        }
     }
 }
 
@@ -214,10 +201,8 @@ mod tests {
         Api {
             full: format!("{module}::take"),
             tail: Some("mem::take".to_owned()),
-            root: Root {
-                name: "std",
-                krate: None,
-            },
+            root: "std",
+            root_available: true,
         }
     }
 

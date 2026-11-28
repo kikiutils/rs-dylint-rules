@@ -6,10 +6,7 @@ const LINT: &str = "kiki_qualified_apis";
 const SERDE: &str = "serde={version=\"=1.0.229\",features=[\"derive\"]}";
 const SERDE_JSON: &str = "serde_json=\"=1.0.154\"";
 const TOKIO: &str = "tokio={version=\"=1.54.1\",features=[\"rt\",\"sync\"]}";
-
-fn anyhow() -> String {
-    format!("anyhow=\"{}\"", support::ANYHOW_VERSION)
-}
+const TRACING_SUBSCRIBER: &str = "tracing-subscriber={version=\"=0.3.23\",default-features=false,features=[\"fmt\"]}";
 
 fn fixture(source: &str, dependencies: &[&str]) -> anyhow::Result<TempDir> {
     let directory = support::fixture(source)?;
@@ -36,9 +33,9 @@ fn fixed(source: &str, dependencies: &[&str], expected: usize) -> anyhow::Result
     support::source(&directory)
 }
 
-fn diagnosed_without_fix(source: &str, dependencies: &[&str]) -> anyhow::Result<()> {
+fn diagnosed_without_fix(source: &str, dependencies: &[&str], expected: usize) -> anyhow::Result<()> {
     let directory = fixture(source, dependencies)?;
-    assert!(diagnostics(&directory)? > 0, "{source}");
+    assert_eq!(diagnostics(&directory)?, expected, "{source}");
     let output = support::run(&directory, true, LINT)?;
     assert!(output.status.success(), "{output:?}");
     assert_eq!(support::source(&directory)?, source);
@@ -101,7 +98,7 @@ pub mod imported {
 "#;
 
     assert_eq!(
-        fixed(source, &[&anyhow()], 4)?,
+        fixed(source, &[support::ANYHOW], 4)?,
         r#"pub fn parse(value: &str) -> anyhow::Result<u8, std::num::ParseIntError> { value.parse() }
 pub fn unit() -> anyhow::Result<(), u8> { anyhow::Result::Ok(()) }
 pub mod imported {
@@ -134,7 +131,8 @@ fn results_are_rewritten_even_without_an_anyhow_dependency() -> anyhow::Result<(
 fn results_are_only_diagnosed_when_anyhow_is_shadowed() -> anyhow::Result<()> {
     diagnosed_without_fix(
         "mod anyhow {}\npub fn unit() -> Result<(), u8> { Ok(()) }\n",
-        &[&anyhow()],
+        &[support::ANYHOW],
+        1,
     )
 }
 
@@ -191,6 +189,7 @@ fn other_macro_arguments_are_only_diagnosed() -> anyhow::Result<()> {
     diagnosed_without_fix(
         "use std::process::id;\nmacro_rules! same { ($value:expr) => { $value } }\npub fn value() -> u32 { same!(id()) }\n",
         &[],
+        1,
     )
 }
 
@@ -199,6 +198,7 @@ fn names_imported_under_cfg_are_only_diagnosed() -> anyhow::Result<()> {
     diagnosed_without_fix(
         "#[cfg(unix)]\nuse std::io::Error;\n#[cfg(not(unix))]\nuse std::fmt::Error;\npub fn check(_: Error) {}\n",
         &[],
+        1,
     )
 }
 
@@ -234,5 +234,110 @@ fn paths_with_comments_are_only_diagnosed() -> anyhow::Result<()> {
     diagnosed_without_fix(
         "use std::process as proc;\npub fn id() -> u32 { proc /* origin */ ::id() }\n",
         &[],
+        1,
     )
+}
+
+#[test]
+fn apis_reached_through_local_modules_are_only_diagnosed() -> anyhow::Result<()> {
+    diagnosed_without_fix(
+        r"mod facade {
+    #[cfg(any())]
+    pub use loom::sync::Mutex;
+    #[cfg(not(any()))]
+    pub use std::sync::Mutex;
+}
+use facade::Mutex;
+pub fn locks(_: &Mutex<u8>, _: &facade::Mutex<u8>, _: &crate::facade::Mutex<u8>) {}
+",
+        &[],
+        3,
+    )
+}
+
+#[test]
+fn apis_reached_through_grouped_or_parent_local_imports_are_only_diagnosed() -> anyhow::Result<()> {
+    diagnosed_without_fix(
+        r"mod facade {
+    #[cfg(any())]
+    pub use loom::sync::{Mutex, RwLock};
+    #[cfg(not(any()))]
+    pub use std::sync::{Mutex, RwLock};
+}
+use facade::{Mutex, RwLock};
+pub fn locks(_: &Mutex<u8>, _: &RwLock<u8>) {}
+pub mod child {
+    use super::Mutex as Imported;
+    pub fn locks(_: &super::Mutex<u8>, _: &Imported<u8>) {}
+}
+",
+        &[],
+        4,
+    )
+}
+
+#[test]
+fn unit_struct_values_are_written_out() -> anyhow::Result<()> {
+    let source = "use std::fmt::{self, Error};\npub fn f() -> fmt::Result { Err(Error) }\n";
+    assert_eq!(
+        fixed(source, &[], 1)?,
+        source.replace("Err(Error)", "Err(std::fmt::Error)")
+    );
+
+    Ok(())
+}
+
+#[test]
+fn channel_error_modules_are_managed() -> anyhow::Result<()> {
+    let source = "use tokio::sync::mpsc::error::SendError;\npub fn f(_: SendError<u8>) {}\n";
+    assert_eq!(
+        fixed(source, &[TOKIO], 1)?,
+        source.replace("(_: SendError", "(_: tokio::sync::mpsc::error::SendError")
+    );
+
+    Ok(())
+}
+
+#[test]
+fn modules_named_like_managed_functions_stay_unmanaged() -> anyhow::Result<()> {
+    let source = r"use tracing_subscriber::fmt;
+pub fn layer() -> Option<fmt::format::Compact> {
+    let _ = fmt::layer::<tracing_subscriber::Registry>();
+    None
+}
+";
+
+    assert_eq!(
+        fixed(source, &[TRACING_SUBSCRIBER], 1)?,
+        source.replace("= fmt::layer", "= tracing_subscriber::fmt::layer")
+    );
+
+    Ok(())
+}
+
+#[test]
+fn unknown_derives_block_fixes_inside_items() -> anyhow::Result<()> {
+    let source =
+        "use std::io::Error;\n#[derive(Debug, probe::Observe)]\npub struct Record { pub error: Option<Error> }\n";
+
+    let directory = support::fixture_with(
+        source,
+        &[
+            (
+                "probe/Cargo.toml",
+                "[package]\nname=\"probe\"\nversion=\"0.1.0\"\nedition=\"2024\"\n[lib]\nproc-macro=true\n",
+            ),
+            (
+                "probe/src/lib.rs",
+                "#[proc_macro_derive(Observe)]\npub fn observe(_: proc_macro::TokenStream) -> proc_macro::TokenStream { proc_macro::TokenStream::new() }\n",
+            ),
+        ],
+    )?;
+
+    support::dependency(&directory, "probe={path=\"probe\"}")?;
+    assert_eq!(diagnostics(&directory)?, 1);
+    let output = support::run(&directory, true, LINT)?;
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(support::source(&directory)?, source);
+    Ok(())
 }

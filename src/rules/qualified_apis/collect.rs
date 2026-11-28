@@ -1,11 +1,15 @@
 use std::cell::OnceCell;
 
-use kikiutils::types::fx_collections::FxHashMap;
+use kikiutils::types::fx_collections::{
+    FxHashMap,
+    FxHashSet,
+};
 use pathkit::Path;
 use ra_ap_syntax::AstNode;
 use rustc_hir::{
     self as hir,
     def::{
+        DefKind,
         Namespace,
         Res,
     },
@@ -23,7 +27,7 @@ use super::{
         Access,
     },
     attributes,
-    names,
+    derives,
     policy::Catalog,
 };
 use crate::{
@@ -37,7 +41,7 @@ use crate::{
 struct Use {
     api: DefId,
     spelled: Symbol,
-    fixable: bool,
+    via_local_module: bool,
 }
 
 #[derive(Default)]
@@ -45,13 +49,16 @@ pub(crate) struct Collector {
     catalog: OnceCell<Catalog>,
     uses: Facts<Use>,
     derives: Facts<&'static [&'static str]>,
-    // Whether an import binds its last segment in the type namespace.
-    imports: Facts<bool>,
+    // Keyed by the range of the import's last path segment.
+    type_imports: Facts<bool>,
+    // Use-tree path segments that name a local module, keyed by segment range.
+    // A nested tree's prefix is a separate HIR path, so each segment is recorded on its own.
+    local_module_segments: Facts<()>,
 }
 
 impl Collector {
     pub(crate) fn check_item(&mut self, cx: &LateContext<'_>, workspace: &mut Workspace, item: &hir::Item<'_>) {
-        if let Some((span, id, helpers)) = attributes::derive(cx, item) {
+        if let Some((span, id, helpers)) = derives::derive(cx, item) {
             self.derives.record(cx, workspace, span, id, helpers);
         }
     }
@@ -72,9 +79,13 @@ impl Collector {
         // binds is visited separately.
         if matches!(cx.tcx.hir_owner_node(id.owner), hir::OwnerNode::Item(item) if matches!(item.kind, hir::ItemKind::Use(..)))
         {
-            if let Some(segment) = path.segments.last() {
+            if let Some((segment, prefix)) = path.segments.split_last() {
                 let types = path.res.ns() == Some(Namespace::TypeNS);
-                self.imports.record(cx, workspace, segment.ident.span, id, types);
+                self.type_imports.record(cx, workspace, segment.ident.span, id, types);
+                for segment in prefix.iter().chain([segment]).filter(|segment| local_module(segment)) {
+                    self.local_module_segments
+                        .record(cx, workspace, segment.ident.span, id, ());
+                }
             }
 
             return;
@@ -83,6 +94,8 @@ impl Collector {
         let catalog = self.catalog.get_or_init(|| Catalog::build(cx));
         let last = path.segments.len().saturating_sub(1);
         let Some((index, definition, api)) = path.segments.iter().enumerate().find_map(|(index, segment)| {
+            // rustc records segment resolutions only for modules and for a type followed
+            // by an associated item, so a resolved final segment has none of its own.
             let resolution = if index == last { path.res } else { segment.res };
             let Res::Def(_, definition) = resolution else {
                 return None;
@@ -96,29 +109,29 @@ impl Collector {
         };
 
         let segments = &path.segments[..=index];
-        let mut spelled = String::new();
-        for segment in segments {
-            if segment.ident.name == kw::PathRoot {
-                spelled.push_str("::");
-                continue;
-            }
-
-            if segment.ident.span.from_expansion() {
-                return;
-            }
-
-            if !spelled.is_empty() && !spelled.ends_with("::") {
-                spelled.push_str("::");
-            }
-
-            spelled.push_str(segment.ident.name.as_str());
+        if segments
+            .iter()
+            .any(|segment| segment.ident.name != kw::PathRoot && segment.ident.span.from_expansion())
+        {
+            return;
         }
+
+        let spelled = segments
+            .iter()
+            .map(|segment| {
+                if segment.ident.name == kw::PathRoot {
+                    ""
+                } else {
+                    segment.ident.as_str()
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("::");
 
         if api.accepts(&spelled) {
             return;
         }
 
-        let fixable = names::available(cx, &api.root);
         let span = path.span.with_hi(segments[index].ident.span.hi());
         self.uses.record(
             cx,
@@ -128,7 +141,7 @@ impl Collector {
             Use {
                 api: definition,
                 spelled: Symbol::intern(&spelled),
-                fixable,
+                via_local_module: segments[..index].iter().any(local_module),
             },
         );
     }
@@ -154,22 +167,35 @@ impl Collector {
                     range: *range,
                     spelled: value.spelled.as_str(),
                     api,
-                    fixable: value.fixable,
+                    via_local_module: value.via_local_module,
                 })
             })
             .collect();
 
         let derives = self.derives.resolved(path, &workspace.modules);
-        let mut imports = FxHashMap::default();
-        for fact in self.imports.file(path, &workspace.modules) {
-            *imports.entry(fact.range).or_insert(false) |= fact.value;
+        let mut type_imports = FxHashMap::default();
+        for fact in self.type_imports.file(path, &workspace.modules) {
+            *type_imports.entry(fact.range).or_insert(false) |= fact.value;
         }
+
+        let local_module_segments: FxHashSet<_> = self
+            .local_module_segments
+            .file(path, &workspace.modules)
+            .map(|fact| fact.range)
+            .collect();
 
         analysis::analyze(
             source.parsed.syntax(),
             accesses,
             &|node| attributes::protected(node, &|range| derives.get(&range).copied().flatten()),
-            &|range| imports.get(&range).copied(),
+            &|range| type_imports.get(&range).copied(),
+            &|range| local_module_segments.contains(&range),
         )
     }
+}
+
+// rustc leaves `super` and `self` segments unresolved in paths.
+fn local_module(segment: &hir::PathSegment<'_>) -> bool {
+    matches!(segment.ident.name, kw::Crate | kw::SelfLower | kw::Super)
+        || matches!(segment.res, Res::Def(DefKind::Mod, definition) if definition.is_local())
 }

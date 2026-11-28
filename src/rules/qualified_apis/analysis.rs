@@ -14,7 +14,6 @@ use super::{
 use crate::diagnostic::{
     Diagnostic,
     Edit,
-    Fix,
     Issue,
     RuleOutput,
 };
@@ -24,8 +23,9 @@ pub(super) struct Access<'a> {
     pub(super) range: TextRange,
     pub(super) spelled: &'a str,
     pub(super) api: &'a Api,
-    // The compiler-side conditions for writing the full path hold.
-    pub(super) fixable: bool,
+    // A segment before the managed one names a local module, which may re-export
+    // another API under other configurations.
+    pub(super) via_local_module: bool,
 }
 
 pub(super) fn analyze(
@@ -33,6 +33,7 @@ pub(super) fn analyze(
     mut accesses: Vec<Access<'_>>,
     protected: &impl Fn(&SyntaxNode) -> bool,
     type_import: &impl Fn(TextRange) -> Option<bool>,
+    local_module_segment: &impl Fn(TextRange) -> bool,
 ) -> RuleOutput {
     accesses.sort_by_key(|access| access.range.start());
     let mut output = RuleOutput::default();
@@ -61,7 +62,8 @@ pub(super) fn analyze(
             continue;
         }
 
-        let rewritable = access.fixable
+        let rewritable = access.api.root_available
+            && !access.via_local_module
             && !commented
             && !node.ancestors().any(|node| {
                 matches!(
@@ -74,19 +76,21 @@ pub(super) fn analyze(
                 .filter_map(ast::MacroCall::cast)
                 .all(|call| expression_macro(&call))
             && !protected(&node)
-            && !names::shadowed(&node, access.api.root.name, type_import)
-            && !first_segment(access.spelled).is_some_and(|name| names::cfg_imported(&node, name));
+            && !names::shadowed(&node, access.api.root, type_import)
+            && !first_segment(access.spelled).is_some_and(|name| {
+                names::cfg_imported(&node, name) || names::reexported(&node, name, local_module_segment)
+            });
 
         output.issues.push(Issue {
             diagnostics: vec![Diagnostic {
                 range: access.range,
                 message: access.api.message(),
             }],
-            fix: rewritable.then(|| Fix {
-                edits: vec![Edit {
+            fix: rewritable.then(|| {
+                vec![Edit {
                     range: access.range,
                     replacement: access.api.full.clone(),
-                }],
+                }]
             }),
         });
     }

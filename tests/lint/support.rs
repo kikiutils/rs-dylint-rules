@@ -1,6 +1,3 @@
-// Each integration test binary uses a subset of these shared fixture helpers.
-#![allow(dead_code)]
-
 use std::process;
 
 use pathkit::{
@@ -16,7 +13,7 @@ pub(crate) const LINTS: &[&str] = &[
 ];
 
 // Pinned so fixture builds stay reproducible.
-pub(crate) const ANYHOW_VERSION: &str = "=1.0.104";
+pub(crate) const ANYHOW: &str = "anyhow=\"=1.0.104\"";
 
 pub(crate) fn fixture(source: &str) -> anyhow::Result<TempDir> {
     fixture_with(source, &[])
@@ -152,16 +149,11 @@ pub(crate) fn write(directory: &TempDir, relative: &str, content: &str) -> anyho
     Ok(())
 }
 
-// Appends raw TOML sections to the fixture manifest.
-pub(crate) fn manifest(directory: &TempDir, toml: &str) -> anyhow::Result<()> {
-    let manifest = read(directory, "Cargo.toml")?;
-    write(directory, "Cargo.toml", &format!("{manifest}\n{toml}\n"))
-}
-
 pub(crate) fn dependency(directory: &TempDir, entries: &str) -> anyhow::Result<()> {
-    manifest(directory, &format!("[dependencies]\n{entries}"))
-}
-
-pub(crate) fn anyhow(directory: &TempDir) -> anyhow::Result<()> {
-    dependency(directory, &format!("anyhow=\"{ANYHOW_VERSION}\""))
+    let manifest = read(directory, "Cargo.toml")?;
+    write(
+        directory,
+        "Cargo.toml",
+        &format!("{manifest}\n[dependencies]\n{entries}\n"),
+    )
 }

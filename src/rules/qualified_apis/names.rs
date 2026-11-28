@@ -9,24 +9,8 @@ use ra_ap_syntax::{
         HasName,
     },
 };
-use rustc_lint::LateContext;
 
-use super::policy::Root;
 use crate::syntax;
-
-// Whether a fix may start with `root::`. Other crates are always written out: a
-// missing, renamed or re-export-only dependency must then be declared directly.
-// The sysroot crates cannot be added that way, so they must already be in scope.
-pub(super) fn available(cx: &LateContext<'_>, root: &Root) -> bool {
-    if !matches!(root.name, "std" | "core" | "alloc") {
-        return true;
-    }
-
-    root.krate.is_some_and(|krate| {
-        cx.tcx.crate_name(krate).as_str() == root.name
-            && (root.name == "core" || matches!(cx.tcx.extern_crate(krate), Some(entry) if entry.is_direct()))
-    })
-}
 
 // Items and type-namespace imports in the enclosing blocks and module take
 // precedence over the extern prelude. Glob imports and macro-generated items are
@@ -47,7 +31,7 @@ pub(super) fn cfg_imported(node: &SyntaxNode, name: &str) -> bool {
                     Some(ast::Meta::CfgMeta(_) | ast::Meta::CfgAttrMeta(_))
                 )
             }) && import.use_tree().is_some_and(|tree| {
-                imports(&tree, name, "", &|_| None)
+                imports(&tree, name, "", &|_| true)
                     || tree
                         .syntax()
                         .descendants()
@@ -55,6 +39,30 @@ pub(super) fn cfg_imported(node: &SyntaxNode, name: &str) -> bool {
                         .any(|tree| tree.star_token().is_some())
             })
         })
+    })
+}
+
+// A local module may re-export different APIs per configuration, so writing out
+// the current target of a name imported through one would pin it. Glob imports
+// are not considered. `local_module_segment` reports path segments naming a local module.
+pub(super) fn reexported(node: &SyntaxNode, name: &str, local_module_segment: &impl Fn(TextRange) -> bool) -> bool {
+    in_scope(node, |item| {
+        ast::Use::cast(item.clone())
+            .and_then(|import| import.use_tree())
+            .is_some_and(|tree| {
+                imports(&tree, name, "", &|leaf| {
+                    leaf.syntax()
+                        .ancestors()
+                        .filter_map(ast::UseTree::cast)
+                        // `a::{self}` names `a`, which its parent tree already covers.
+                        .filter(|tree| !self_leaf(tree))
+                        .filter_map(|tree| tree.path())
+                        .any(|path| {
+                            path.segments()
+                                .any(|segment| local_module_segment(segment.syntax().text_range()))
+                        })
+                })
+            })
     })
 }
 
@@ -80,9 +88,11 @@ fn binds(item: &SyntaxNode, name: &str, type_import: &impl Fn(TextRange) -> Opti
 
     let declared = match item {
         ast::Item::Use(import) => {
-            return import
-                .use_tree()
-                .is_some_and(|tree| imports(&tree, name, "", type_import));
+            return import.use_tree().is_some_and(|tree| {
+                imports(&tree, name, "", &|leaf| {
+                    last_segment(leaf).and_then(type_import) != Some(false)
+                })
+            });
         },
         // `extern crate name;` binds the crate itself.
         ast::Item::ExternCrate(external) => {
@@ -106,20 +116,20 @@ fn binds(item: &SyntaxNode, name: &str, type_import: &impl Fn(TextRange) -> Opti
     declared.is_some_and(|declared| unraw(declared.text()) == name)
 }
 
-// `route` is the path accumulated from enclosing use trees.
-fn imports(tree: &ast::UseTree, name: &str, route: &str, type_import: &impl Fn(TextRange) -> Option<bool>) -> bool {
+// Whether `tree` binds `name` through a leaf accepted by `binding`.
+fn imports(tree: &ast::UseTree, name: &str, prefix: &str, binding: &impl Fn(&ast::UseTree) -> bool) -> bool {
     let path = tree
         .path()
         .map(|path| path.syntax().text().to_string().replace(char::is_whitespace, ""));
 
-    let route = match (route.is_empty(), path) {
-        (_, None) => route.to_owned(),
+    let route = match (prefix.is_empty(), path) {
+        (_, None) => prefix.to_owned(),
         (true, Some(path)) => path,
-        (false, Some(path)) => format!("{route}::{path}"),
+        (false, Some(path)) => format!("{prefix}::{path}"),
     };
 
     if let Some(list) = tree.use_tree_list() {
-        return list.use_trees().any(|tree| imports(&tree, name, &route, type_import));
+        return list.use_trees().any(|tree| imports(&tree, name, &route, binding));
     }
 
     if tree.star_token().is_some() {
@@ -138,12 +148,22 @@ fn imports(tree: &ast::UseTree, name: &str, route: &str, type_import: &impl Fn(T
         return false;
     }
 
-    let last = tree
-        .path()
-        .and_then(|path| path.segment())
-        .map(|segment| segment.syntax().text_range());
+    binding(tree)
+}
 
-    last.and_then(type_import) != Some(false)
+fn self_leaf(tree: &ast::UseTree) -> bool {
+    tree.syntax()
+        .parent()
+        .is_some_and(|parent| parent.kind() == SyntaxKind::USE_TREE_LIST)
+        && tree.path().is_some_and(|path| {
+            path.qualifier().is_none() && path.segment().is_some_and(|segment| segment.self_token().is_some())
+        })
+}
+
+fn last_segment(tree: &ast::UseTree) -> Option<TextRange> {
+    tree.path()
+        .and_then(|path| path.segment())
+        .map(|segment| segment.syntax().text_range())
 }
 
 fn unraw(name: &str) -> &str {
@@ -152,23 +172,11 @@ fn unraw(name: &str) -> &str {
 
 #[cfg(test)]
 mod tests {
-    use ra_ap_syntax::{
-        AstNode,
-        ast,
-    };
-
-    use crate::test_support::parse;
+    use crate::test_support::name_ref;
 
     // The use site is the path `marker`; imports named `value_import` bind values only.
     fn shadowed(source: &str) -> bool {
-        let root = parse(source);
-        let path = root
-            .descendants()
-            .filter_map(ast::NameRef::cast)
-            .find(|name| name.text() == "marker")
-            .unwrap_or_else(|| panic!("missing marker in {source}"));
-
-        super::shadowed(path.syntax(), "toml", &|range| {
+        super::shadowed(&name_ref(source, "marker"), "toml", &|range| {
             (&source[range] == "value_import").then_some(false)
         })
     }
@@ -191,16 +199,7 @@ mod tests {
 
     #[test]
     fn only_cfg_gated_imports_of_the_name_count() {
-        let marked = |source: &str| {
-            let root = parse(source);
-            let path = root
-                .descendants()
-                .filter_map(ast::NameRef::cast)
-                .find(|name| name.text() == "marker")
-                .unwrap_or_else(|| panic!("missing marker in {source}"));
-
-            super::cfg_imported(path.syntax(), "Mutex")
-        };
+        let marked = |source: &str| super::cfg_imported(&name_ref(source, "marker"), "Mutex");
 
         assert!(marked("#[cfg(feature = \"a\")] use a::Mutex;\nfn f() { marker(); }"));
         assert!(marked(

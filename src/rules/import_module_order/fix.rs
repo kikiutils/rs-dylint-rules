@@ -1,6 +1,8 @@
 use ra_ap_syntax::{
     AstNode,
     Direction,
+    NodeOrToken,
+    SyntaxElement,
     SyntaxKind,
     SyntaxNode,
     TextRange,
@@ -37,24 +39,14 @@ pub(super) fn reorder(scope: &SyntaxNode, entries: &[Entry]) -> Option<Edit> {
 
     // Comments inside a use declaration and movable attributes keep their original
     // text. Other comments and attributes remain ownership or ordering barriers.
-    if scope.descendants_with_tokens().any(|element| {
-        if range.intersect(element.text_range()).is_none() {
-            return false;
-        }
-
-        match element.kind() {
-            SyntaxKind::COMMENT => !element
-                .ancestors()
-                .find_map(ast::Use::cast)
-                .and_then(|import| declaration_range(&import))
-                .is_some_and(|range| range.contains_range(element.text_range())),
-            SyntaxKind::ATTR => ast::Attr::cast(element.into_node().unwrap_or_else(|| unreachable!()))
-                .and_then(|attribute| attribute.meta())
-                .is_none_or(|meta| !movable_meta(meta)),
-            SyntaxKind::DOC_COMMENT => true,
-            _ => false,
-        }
-    }) {
+    if scope
+        .children_with_tokens()
+        .filter(|element| range.contains_range(element.text_range()))
+        .any(|element| match element {
+            NodeOrToken::Node(node) => node.descendants_with_tokens().any(is_barrier),
+            token @ NodeOrToken::Token(_) => is_barrier(token),
+        })
+    {
         return None;
     }
 
@@ -62,16 +54,19 @@ pub(super) fn reorder(scope: &SyntaxNode, entries: &[Entry]) -> Option<Edit> {
     for entry in [first, last] {
         for direction in [Direction::Prev, Direction::Next] {
             for next in entry.node.siblings_with_tokens(direction).skip(1) {
-                if next.kind() == SyntaxKind::WHITESPACE {
-                    if next.to_string().matches('\n').count() > 1 {
-                        break;
-                    }
-                } else {
-                    if matches!(next.kind(), SyntaxKind::COMMENT | SyntaxKind::DOC_COMMENT) {
-                        return None;
-                    }
+                match next {
+                    NodeOrToken::Token(token) if token.kind() == SyntaxKind::WHITESPACE => {
+                        if token.text().matches('\n').count() > 1 {
+                            break;
+                        }
+                    },
+                    other => {
+                        if other.kind() == SyntaxKind::COMMENT {
+                            return None;
+                        }
 
-                    break;
+                        break;
+                    },
                 }
             }
         }
@@ -91,11 +86,28 @@ pub(super) fn reorder(scope: &SyntaxNode, entries: &[Entry]) -> Option<Edit> {
             }
         }
 
-        replacement.push_str(&entry.node.text().to_string());
+        replacement.push_str(&entry.node.to_string());
         previous = Some(entry.group);
     }
 
     Some(Edit { range, replacement })
+}
+
+fn is_barrier(element: SyntaxElement) -> bool {
+    match element.kind() {
+        SyntaxKind::COMMENT => !element
+            .ancestors()
+            .find_map(ast::Use::cast)
+            .and_then(|import| use_declaration_range(&import))
+            .is_some_and(|range| range.contains_range(element.text_range())),
+        SyntaxKind::ATTR => element
+            .into_node()
+            .and_then(ast::Attr::cast)
+            .and_then(|attribute| attribute.meta())
+            .is_none_or(|meta| !movable_meta(meta)),
+        SyntaxKind::DOC_COMMENT => true,
+        _ => false,
+    }
 }
 
 // Keep activation and lint scope attached to the declaration. Attributes such
@@ -105,12 +117,16 @@ fn movable_meta(meta: ast::Meta) -> bool {
         return cfg.metas().all(movable_meta);
     }
 
-    meta.simple_name()
-        .is_some_and(|name| matches!(name.as_str(), "cfg" | "allow" | "warn" | "deny" | "forbid"))
+    meta.simple_name().is_some_and(|name| {
+        matches!(
+            name.as_str(),
+            "cfg" | "allow" | "warn" | "deny" | "forbid" | "expect" | "doc"
+        )
+    })
 }
 
 // Leading comments and attributes belong to the item node but stay outside the moved declaration.
-fn declaration_range(import: &ast::Use) -> Option<TextRange> {
+fn use_declaration_range(import: &ast::Use) -> Option<TextRange> {
     let start = match import.visibility() {
         Some(visibility) => visibility.syntax().text_range().start(),
         None => import.use_token()?.text_range().start(),

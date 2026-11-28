@@ -1,3 +1,40 @@
+use rustc_hir as hir;
+use rustc_lint::LateContext;
+use rustc_span::{
+    Span,
+    hygiene::{
+        ExpnKind,
+        MacroKind,
+    },
+};
+
+// Derive expansions surface as impls whose expansion data names the derive and
+// its call site, which is the derive path inside the original attribute. Derives
+// on macro-generated items have a generated call site and are skipped.
+pub(super) fn derive(
+    cx: &LateContext<'_>,
+    item: &hir::Item<'_>,
+) -> Option<(Span, hir::HirId, &'static [&'static str])> {
+    if !matches!(item.kind, hir::ItemKind::Impl(_)) {
+        return None;
+    }
+
+    let expansion = item.span.ctxt().outer_expn_data();
+    if !matches!(expansion.kind, ExpnKind::Macro(MacroKind::Derive, _)) || expansion.call_site.from_expansion() {
+        return None;
+    }
+
+    let definition = expansion.macro_def_id?;
+    let helpers = helpers(
+        cx.tcx.item_name(definition).as_str(),
+        cx.tcx.crate_name(definition.krate).as_str(),
+        cx.tcx.is_builtin_derived(item.owner_id.to_def_id()),
+    )?;
+
+    // The generated impl sits in the module of the deriving item.
+    Some((expansion.call_site, item.hir_id(), helpers))
+}
+
 // Known derives whose expansion only reads the item, with the helper attributes they accept.
 struct Derive {
     krate: &'static str,
@@ -11,7 +48,7 @@ const fn external(krate: &'static str, name: &'static str, helpers: &'static [&'
 
 // Builtin derives are identified by the compiler rather than by name, since
 // other crates export derives with the same names.
-pub(super) fn helpers(name: &str, krate: &str, builtin: bool) -> Option<&'static [&'static str]> {
+fn helpers(name: &str, krate: &str, builtin: bool) -> Option<&'static [&'static str]> {
     if builtin {
         return Some(&[]);
     }

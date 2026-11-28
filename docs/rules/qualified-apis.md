@@ -34,7 +34,7 @@
 | `tokio::sync::{Mutex, RwLock}`、`tokio::time::Instant` | `tokio::sync::Mutex<T>` | 同左 |
 | `tokio::sync` 的 `mpsc`、`oneshot`、`broadcast`、`watch` 函式與型別，含 `error` 子 module | `tokio::sync::oneshot::channel()`、`tokio::sync::mpsc::error::TryRecvError` | 同左 |
 | `parking_lot::{Mutex, RwLock}` | `parking_lot::Mutex<T>` | 同左 |
-| `tracing_subscriber::fmt` 入口函式、module 與其自有的函式和型別 | `tracing_subscriber::fmt()`、`tracing_subscriber::fmt::layer()` | 同左 |
+| `tracing_subscriber::fmt()` 入口函式、`tracing_subscriber::fmt` 自有的函式與型別 | `tracing_subscriber::fmt()`、`tracing_subscriber::fmt::layer()` | 同左 |
 | `rusqlite::Error` | `rusqlite::Error` | 同左 |
 | `anstream::{stdout, stderr}` | `anstream::stdout()` | 同左 |
 | `serde_json`、`toml`、`rmp_serde`、`postcard`、`ciborium`、`hex` 的序列化／轉換函式與值型別，以及 `serde_json::{Error, Result}` | `serde_json::from_str()`、`toml::Value` | 同左 |
@@ -42,6 +42,7 @@
 | `rustix::io` 自有的函式與型別、`libc` 自有的函式、型別與常數 | `rustix::io::write()`、`libc::EINVAL` | 同左 |
 
 - 「自有」指定義在該 crate 本身，不含 re-export 進來的項目。
+- 依名稱列管的項目只含函式與型別，同名的 module 不列管：`use tracing_subscriber::fmt;` 之後的 `fmt::format::Pretty` 不違規，`fmt::layer()` 仍須寫成 `tracing_subscriber::fmt::layer()`。
 - namespace 段必須是表列的名稱；`use std::process as proc;` 之後的 `proc::id()` 違規。
 - 標準函式庫的 `Result`（prelude 的 `Result`、`std::result::Result`、`core::result::Result`）一律違規，修正成 `anyhow::Result<T, E>`，保留原本的型別參數。`Ok`／`Err` 的一般使用不受限制。
 - 同一個定義可由多個家族到達時（例如 std 與 core 共用的 `fmt::Result`），以 std 路徑為準；本次編譯沒有載入 std 時改用 core 路徑。以 feature 切換 `no_std` 的 crate 在啟用 std 的編譯下會修成 std 路徑；同優先級的家族互相衝突時該定義不列管。
@@ -96,9 +97,10 @@ pub fn spawn(lock: &Mutex<u8>) -> Result<u32, Error> {
 - 其他 crate 開頭的完整路徑一律提供修正：未宣告、只經由 re-export 使用或已改名的依賴，修正後須自行在 `Cargo.toml` 直接宣告為原名，例如沒有 anyhow 依賴時改成 `anyhow::Result` 後須加入 anyhow。
 - 每個違規使用點各自修正：把從路徑開頭到列管項目的範圍替換成完整路徑，保留後面的泛型參數與關聯路徑。不新增、不修改、不刪除 `use`；改寫後留下的未使用 import 交給 rustc。
 - 下列情況只診斷、不修正：
-  - 完整路徑開頭是 `std`／`alloc`，但目前 crate 無法使用（例如 `no_std`，或未宣告 `extern crate alloc`）。
+  - 完整路徑開頭是 `std`，但目前 crate 沒有直接依賴 std（例如 `no_std` 且未宣告 `extern crate std;`）。
   - 使用點所在的 block 或 module 有同名的型別項目、型別命名空間的 import 或 `extern crate` 遮蔽該 crate；只匯入巨集或值的 import（例如 `use anyhow::anyhow;`）不算，cfg 停用而無法確認命名空間的 import 視為遮蔽。
   - 使用點的第一段名稱來自帶 `#[cfg]`／`cfg_attr` 的 `use`（包含這類 `use` 的 glob）；其他設定下同一名稱可能對應另一個 API，寫成完整路徑會固定成目前的選擇。
+  - 經由本地 module 取得 API：使用點路徑在列管項目前有一段是本地 module（例如 `facade::Mutex`、`super::Mutex`、`crate::facade::Mutex`），或第一段名稱的 `use` 路徑經過本地 module（例如 `use facade::Mutex;`、`use facade::{Mutex, RwLock};`、`use super::Mutex;`；`a::{self}` 不算經過）。本地 module 可能依 cfg 轉出不同 API；glob import（例如 `use super::*;`）不納入這項判斷。
   - 路徑中間夾有註解。
   - 位於 attribute 輸入、`macro_rules!` 定義，或受未知 attribute macro／未知 derive 保護的 item 內；已知 derive 與其 helpers 不構成屏障，但 `cfg_attr` 停用而未展開的 derive 無法確認來源，仍構成屏障。
   - 位於名稱不在已知運算式巨集清單（`format!`、`println!`、`assert!`、`matches!`、`vec!`、`write!`、`anyhow!`、`bail!`、`tracing` 的 log 巨集、`json!`、`select!` 等）中的巨集參數內。
@@ -107,7 +109,3 @@ pub fn spawn(lock: &Mutex<u8>) -> Result<u32, Error> {
 
 - 標準庫 [prelude](https://doc.rust-lang.org/std/prelude/v1/index.html)：用於核對不列管的 prelude 函式與標準 `Result` 的來源。
 - Rust Reference 的 [paths](https://doc.rust-lang.org/reference/paths.html) 與 [names](https://doc.rust-lang.org/reference/names/name-resolution.html)：同一作用域的項目與 import 優先於 extern prelude，因此修正前需檢查遮蔽。
-
-## 未決事項或後續規劃
-
-- 待決策：若擴充 `std::fs`／`tokio::fs` 政策，需先釐清與 `prefer-pathkit` 的分工。

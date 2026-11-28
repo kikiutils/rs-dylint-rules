@@ -4,7 +4,6 @@ use std::{
         BTreeMap,
         BTreeSet,
     },
-    env,
     sync::Arc,
 };
 
@@ -90,9 +89,11 @@ impl Workspace {
 
     pub(crate) fn locate(&mut self, cx: &LateContext<'_>, span: Span) -> Option<(Path, TextRange)> {
         let file = Self::file(cx, span)?;
-        let root = self
-            .root
-            .get_or_init(|| path!(env::current_dir().ok()?).canonicalize_sync().ok());
+        let root = self.root.get_or_init(|| {
+            path!(cx.sess().source_map().working_dir().local_path()?)
+                .canonicalize_sync()
+                .ok()
+        });
 
         let path = self
             .paths

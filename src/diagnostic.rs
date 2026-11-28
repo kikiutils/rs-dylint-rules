@@ -24,14 +24,9 @@ pub(crate) struct Edit {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Fix {
-    pub(crate) edits: Vec<Edit>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Issue {
     pub(crate) diagnostics: Vec<Diagnostic>,
-    pub(crate) fix: Option<Fix>,
+    pub(crate) fix: Option<Vec<Edit>>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -67,8 +62,7 @@ impl RuleOutput {
                     if let Some(fix) = issue.fix.as_ref().filter(|_| can_fix) {
                         diag.multipart_suggestion(
                             rule.help(),
-                            fix.edits
-                                .iter()
+                            fix.iter()
                                 .map(|edit| (source.span(edit.range), edit.replacement.clone()))
                                 .collect(),
                             Applicability::MachineApplicable,

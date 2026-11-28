@@ -60,6 +60,12 @@ impl Rule {
         }
     }
 
+    // Semantic rules rely on compiler facts, so a source shared by several modules
+    // cannot be fixed for one module without affecting the others.
+    pub(crate) fn is_semantic(self) -> bool {
+        !matches!(self, Self::StatementPadding)
+    }
+
     pub(crate) fn help(self) -> &'static str {
         match self {
             Self::QualifiedApis => "write the full API path",
