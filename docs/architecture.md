@@ -12,7 +12,7 @@
 
 - 所有規則共用一個 late lint pass。HIR 事件分派給需要的規則 collector，只記錄 rustc 語意（解析結果、module 歸屬、cfg 啟用狀態）；crate 結束時才逐檔讀取原文並執行各規則的分析。
 - 分析層依原文 CST、原文文字與 compiler facts 產生診斷與 edits。純語法的 `statement_padding` 不需要 facts。
-- attribute 保護與 derive 身分／helper 登記為各規則共用；各規則仍各自決定路徑修改與排序政策。
+- attribute 保護為各規則共用，各規則仍各自決定修改政策；derive 身分／helper 登記供 `prefer_imported_apis` 辨識 derive 與其 helpers。
 - 整合測試以實際 fixture crate 執行 Dylint，判讀 JSON 診斷與套用修正後的原文。
 
 ## 規則順序
@@ -51,8 +51,8 @@
 ## 安全邊界
 
 - 相同實體範圍被不同 module 載入時，語意規則可提供診斷但不提供 fix；純語法的 `statement_padding` 不受這項限制。一般 inline module 的範圍不同，不會因此停用語意規則的 fix。
-- import 與 derive 規則共用已知 builtin／tool attribute 安全清單（另含不讀取 derive 的 serde_with `skip_serializing_none`，以及原樣保留函式本體的 `tokio::test`／`tokio::main`）；`cfg_attr` 遞迴檢查所有分支，未知 attributes 保留屏障。derive helpers 另要求相同 item 有對應的已解析 derive。僅補空行的 `statement_padding` 不使用這項 attribute 判定。
-- `prefer_imported_apis` 的路徑替換另以 compiler-resolved derive facts 放行已知 derive／helper，包含 `cfg_attr` 包住的 derive 與其 helpers；這不放寬 derive 排序或未知 attribute macro；排序名單與路徑修改的放行範圍分開決定。imports 排序則僅放行原樣附著的 cfg／不含 expect 的 lint attributes，依修改操作分別判斷安全性。
+- 語意規則共用已知 builtin／tool attribute 安全清單（另含不讀取 derive 的 serde_with `skip_serializing_none`，以及原樣保留函式本體的 `tokio::test`／`tokio::main`）；`cfg_attr` 遞迴檢查所有分支，未知 attributes 保留屏障。derive helpers 另要求相同 item 有對應的已解析 derive。僅補空行的 `statement_padding` 不使用這項 attribute 判定。
+- `prefer_imported_apis` 的路徑替換另以 compiler-resolved derive facts 放行已知 derive／helper，包含 `cfg_attr` 包住的 derive 與其 helpers；這不放寬未知 attribute macro。imports 排序則僅放行原樣附著的 cfg／不含 expect 的 lint attributes，依修改操作分別判斷安全性。
 - API 家族對共享 re-exports 依 DefId 與來源 crate 篩選；std／core 替代路徑有明確優先級，不以宣告迭代順序決定衝突政策。
 - 標準 Result → anyhow Result 這類來源替換區分原 API 與目標 binding 的身分，不覆蓋或移除舊 binding；短名衝突時先使用完整路徑，不能把相同文字名稱當成相同型別定義。尚未載入 metadata 的直接依賴可依確切 `--extern` 名稱新增 import，但不以未知 DefId 當作既有 binding 的相等依據。
 - 搬移或拆分 imports 仍須保留各規則的註解、cfg、名稱解析與 `expect` 保護。安全 attribute 不代表可以任意搬移帶 attributes 的 item。

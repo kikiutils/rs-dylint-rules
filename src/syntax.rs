@@ -6,25 +6,6 @@ use ra_ap_syntax::{
     ast,
 };
 
-pub(crate) fn has_comments(node: &SyntaxNode, range: TextRange) -> bool {
-    let covering = node.covering_element(range);
-    if let Some(token) = covering.as_token() {
-        return range.contains_range(token.text_range())
-            && matches!(token.kind(), SyntaxKind::COMMENT | SyntaxKind::DOC_COMMENT);
-    }
-
-    covering.as_node().is_some_and(|node| {
-        node.descendants_with_tokens().any(|element| {
-            range.contains_range(element.text_range())
-                && matches!(element.kind(), SyntaxKind::COMMENT | SyntaxKind::DOC_COMMENT)
-        })
-    })
-}
-
-pub(crate) fn enclosing<N: AstNode>(root: &SyntaxNode, range: TextRange) -> Option<N> {
-    root.covering_element(range).ancestors().find_map(N::cast)
-}
-
 pub(crate) fn is_scope(node: &SyntaxNode) -> bool {
     matches!(
         node.kind(),
@@ -119,19 +100,6 @@ pub(crate) fn protected_with(node: &SyntaxNode, extra_safe: impl Fn(&ast::Attr) 
     })
 }
 
-// Splitting an item must not duplicate lint expectation IDs or their scope.
-pub(crate) fn has_expectation(meta: ast::Meta) -> bool {
-    if let ast::Meta::CfgAttrMeta(meta) = meta {
-        return meta.metas().any(has_expectation);
-    }
-
-    meta.simple_name().is_some_and(|name| name == "expect")
-}
-
-pub(crate) fn derive_meta(attribute: &ast::Attr) -> Option<ast::TokenTreeMeta> {
-    derive_token_meta(attribute.meta()?)
-}
-
 fn derive_token_meta(meta: ast::Meta) -> Option<ast::TokenTreeMeta> {
     let ast::Meta::TokenTreeMeta(meta) = meta else {
         return None;
@@ -149,10 +117,6 @@ fn derive_token_meta(meta: ast::Meta) -> Option<ast::TokenTreeMeta> {
         "derive" | "core::derive" | "std::derive" | "::core::derive" | "::std::derive"
     )
     .then_some(meta)
-}
-
-pub(crate) fn derive_list(attribute: &ast::Attr) -> Option<(ast::TokenTree, TextRange, Vec<TextRange>)> {
-    derive_list_meta(attribute.meta()?)
 }
 
 pub(crate) fn derive_list_meta(meta: ast::Meta) -> Option<(ast::TokenTree, TextRange, Vec<TextRange>)> {

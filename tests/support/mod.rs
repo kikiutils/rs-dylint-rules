@@ -12,9 +12,7 @@ use tempfile::TempDir;
 
 pub(crate) const LINTS: &[&str] = &[
     "kiki_prefer_imported_apis",
-    "kiki_import_path_prefix",
     "kiki_import_module_order",
-    "kiki_grouped_derive_order",
     "kiki_statement_padding",
 ];
 

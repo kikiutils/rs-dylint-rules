@@ -24,7 +24,7 @@
 
 ### 與其他規則的分工
 
-本規則只處理空行，不決定 item 的順序、分組或 import 路徑；這些分別由 `import-module-order`、`import-path-prefix` 等規則處理。
+本規則只處理空行，不決定 item 的順序、分組或 import 路徑；imports 分區由 `import-module-order` 處理。
 
 ## 正確範例
 

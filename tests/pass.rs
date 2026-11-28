@@ -7,7 +7,7 @@ mod support;
 const SOURCE: &str = r#"pub mod nested {
     use crate::nested::Value as Local;
     use std::fmt;
-    #[derive(Eq, PartialEq)] pub struct Value;
+    pub struct Value;
     pub fn error() -> anyhow::Error { anyhow::anyhow!("error") }
 }
 "#;
@@ -63,8 +63,8 @@ fn combined_fixes_converge_and_are_idempotent() -> Result<()> {
 
     use std::fmt;
 
-use self::Value as Local;
-    #[derive(PartialEq, Eq)] pub struct Value;
+use crate::nested::Value as Local;
+    pub struct Value;
 
     pub fn error() -> anyhow::Error { anyhow!("error") }
 }

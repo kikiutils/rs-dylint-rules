@@ -4,9 +4,7 @@ use rustc_lint::LateContext;
 use rustc_lint_defs::Lint;
 use strum::VariantArray;
 
-mod grouped_derive_order;
 mod import_module_order;
-mod import_path_prefix;
 mod prefer_imported_apis;
 mod statement_padding;
 
@@ -21,18 +19,14 @@ use crate::{
 #[derive(Clone, Copy, VariantArray)]
 pub(crate) enum Rule {
     PreferImportedApis,
-    ImportPathPrefix,
     ImportModuleOrder,
-    GroupedDeriveOrder,
     StatementPadding,
 }
 
 #[derive(Default)]
 pub(crate) struct Collectors {
     prefer_imported_apis: prefer_imported_apis::collect::Collector,
-    import_path_prefix: import_path_prefix::collect::Collector,
     import_module_order: import_module_order::collect::Collector,
-    grouped_derive_order: grouped_derive_order::collect::Collector,
 }
 
 impl Collectors {
@@ -43,9 +37,7 @@ impl Collectors {
         item: &'tcx hir::Item<'tcx>,
     ) {
         self.prefer_imported_apis.check_item(cx, workspace, item);
-        self.import_path_prefix.check_item(cx, workspace, item);
         self.import_module_order.check_item(cx, workspace, item);
-        self.grouped_derive_order.check_item(cx, workspace, item);
     }
 
     pub(crate) fn check_foreign_item<'tcx>(&mut self, cx: &LateContext<'tcx>, item: &'tcx hir::ForeignItem<'tcx>) {
@@ -84,9 +76,7 @@ impl Rule {
     pub(crate) fn lint(self) -> &'static Lint {
         match self {
             Self::PreferImportedApis => prefer_imported_apis::KIKI_PREFER_IMPORTED_APIS,
-            Self::ImportPathPrefix => import_path_prefix::KIKI_IMPORT_PATH_PREFIX,
             Self::ImportModuleOrder => import_module_order::KIKI_IMPORT_MODULE_ORDER,
-            Self::GroupedDeriveOrder => grouped_derive_order::KIKI_GROUPED_DERIVE_ORDER,
             Self::StatementPadding => statement_padding::KIKI_STATEMENT_PADDING,
         }
     }
@@ -94,9 +84,7 @@ impl Rule {
     pub(crate) fn help(self) -> &'static str {
         match self {
             Self::PreferImportedApis => "import the API and use its prescribed name",
-            Self::ImportPathPrefix => "use the module-relative import prefix",
             Self::ImportModuleOrder => "reorder import/module sections",
-            Self::GroupedDeriveOrder => "reorder this derive list",
             Self::StatementPadding => "add a blank line",
         }
     }
@@ -111,9 +99,7 @@ impl Rule {
     ) -> RuleOutput {
         match self {
             Self::PreferImportedApis => collectors.prefer_imported_apis.analyze(cx, path, source, workspace),
-            Self::ImportPathPrefix => collectors.import_path_prefix.analyze(path, source, workspace),
             Self::ImportModuleOrder => collectors.import_module_order.analyze(path, source, workspace),
-            Self::GroupedDeriveOrder => collectors.grouped_derive_order.analyze(path, source, workspace),
             Self::StatementPadding => statement_padding::analyze(source),
         }
     }

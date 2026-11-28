@@ -4,7 +4,7 @@ mod support;
 
 #[test]
 fn semantic_rules_preserve_shared_sources_while_padding_can_fix_them() -> Result<()> {
-    let shared = r#"#[derive(Eq, PartialEq)] pub struct Value;
+    let shared = r#"pub struct Value;
 use crate::a::Value as Imported;
 use std::fmt;
 pub fn origin() -> &'static str { std::any::type_name::<Imported>() }
@@ -12,7 +12,7 @@ pub fn error() -> anyhow::Error { anyhow::anyhow!("shared") }
 "#;
 
     let fragment = r#"{ use crate::a::Value; use std::fmt;
-#[derive(Eq, PartialEq)] struct Nested;
+struct Nested;
 let _ = anyhow::anyhow!("fragment"); 0 }
 "#;
 
@@ -51,11 +51,11 @@ pub fn expression() -> u8 { include!("expression.rs") }
 #[test]
 fn bom_offsets_point_at_the_original_tokens_and_fixes_preserve_the_prefix() -> Result<()> {
     for newline in ["\n", "\r\n"] {
-        let source = format!("\u{feff}// 型別{newline}#[derive(Eq, PartialEq)]{newline}pub struct Value;{newline}");
+        let source = format!("\u{feff}// 型別{newline}pub fn first() {{}}{newline}pub fn second() {{}}{newline}");
         let directory = support::fixture(&source)?;
-        let output = support::run(&directory, false, "kiki_grouped_derive_order")?;
+        let output = support::run(&directory, false, "kiki_statement_padding")?;
         assert!(output.status.success(), "{output:?}");
-        let diagnostics = support::diagnostics(&output, "kiki_grouped_derive_order");
+        let diagnostics = support::diagnostics(&output, "kiki_statement_padding");
         assert_eq!(diagnostics.len(), 1, "{output:?}");
         let primary = diagnostics[0]["message"]["spans"]
             .as_array()
@@ -63,15 +63,15 @@ fn bom_offsets_point_at_the_original_tokens_and_fixes_preserve_the_prefix() -> R
 
         assert_eq!(
             primary.and_then(|span| span["byte_start"].as_u64()),
-            source.find("#[derive").and_then(|start| u64::try_from(start).ok()),
+            source.find("pub fn first").and_then(|start| u64::try_from(start).ok()),
             "{diagnostics:?}"
         );
 
-        let output = support::run(&directory, true, "kiki_grouped_derive_order")?;
+        let output = support::run(&directory, true, "kiki_statement_padding")?;
         assert!(output.status.success(), "{output:?}");
         assert_eq!(
             support::source(&directory)?,
-            source.replace("Eq, PartialEq", "PartialEq, Eq")
+            source.replace("pub fn second", &format!("{newline}pub fn second"))
         );
     }
 

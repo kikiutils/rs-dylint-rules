@@ -8,7 +8,7 @@
 
 ## 適用範圍
 
-- 檢查對象為 imports 以外，自身 crate 路徑的使用點，包含運算式、型別、模式與巨集呼叫路徑；所有可見性的 imports 由 `import-path-prefix` 處理。
+- 檢查對象為 imports 以外，自身 crate 路徑的使用點，包含運算式、型別、模式與巨集呼叫路徑；所有可見性的 imports 不在本規則範圍內。
 - 預定遵守[共用分析範圍](../architecture.md#分析範圍)，只根據啟用中的 compiler facts 檢查；尚待確認的細節見[未決事項](#未決事項或後續規劃)。
 - 涵蓋檔案頂層、inline module、函式、方法、closure、async block、控制流程與其他巢狀區塊中符合本規則檢查對象的位置。
 - 涉及名稱、路徑或型別時，以 rustc 的實際解析結果為準。
@@ -20,7 +20,7 @@
 - 使用點禁止直接使用 `super::` 或 `crate::` 路徑，包含透過這些前綴存取 module、函式、型別、常數或其他 items。
 - 上層或其他分支的依賴必須先在上方 imports 定義區匯入，再於使用點使用匯入名稱。
 - 不預先要求所有 imports 搬至檔案頂層。
-- 所有可見性的 imports（`use`、`pub use` 與各種 `pub(...) use`）均不受使用點限制；其中的前綴選擇遵守 `import-path-prefix`。
+- 所有可見性的 imports（`use`、`pub use` 與各種 `pub(...) use`）均不受使用點限制，也不限制其前綴。
 - 目前作用域已可見的自身 items 或子模組可以直接使用，不要求為了滿足本規則而新增多餘 imports。
 
 ### 匯入粒度由使用端決定
@@ -42,7 +42,6 @@
 ### 與其他規則的分工
 
 - `import-module-order`：imports 與模組宣告的分區順序。
-- `import-path-prefix`：所有可見性 imports 內的來源路徑前綴。
 - 本規則：一般使用點不得直接以 `super::` 或 `crate::` 存取依賴，但不強制 `self::` 或匯入粒度。
 
 ## 正確範例
@@ -74,7 +73,7 @@ fn run() {
 
 ### 保留較上層的 domain
 
-以下假設目前 module 位於 `cli` 分支之外，且依 `import-path-prefix` 應使用 `crate::cli` 匯入：
+以下假設目前 module 位於 `cli` 分支之外：
 
 ```rust
 use crate::cli;

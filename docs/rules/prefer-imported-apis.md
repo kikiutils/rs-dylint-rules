@@ -123,7 +123,7 @@ confique 保留完整的 `confique::<格式>::` 前綴，不直接匯入 `templa
 
 ### 與其他規則的分工
 
-本規則只決定指定 API 的使用形式。自身 crate 的 import 前綴交由 `import-path-prefix` 處理，imports 分區交由 `import-module-order` 處理，排版交由 rustfmt 處理。未來的一般匯入粒度規則不得對已由本規則接管的 API 產生相反要求。
+本規則只決定指定 API 的使用形式。imports 分區交由 `import-module-order` 處理，排版交由 rustfmt 處理。未來的一般匯入粒度規則不得對已由本規則接管的 API 產生相反要求。
 
 ## 正確範例
 
