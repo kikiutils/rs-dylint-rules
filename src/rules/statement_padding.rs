@@ -82,6 +82,7 @@ fn check_pair(source: &str, current: &SyntaxNode, next: &SyntaxNode, output: &mu
         "expected a blank line after this multi-line statement"
     };
 
+    // Splitting a line is a layout decision, so same-line neighbours are only diagnosed.
     let Some((whitespace, newline)) = padding_whitespace(current) else {
         output.report(Diagnostic {
             range: current_range,

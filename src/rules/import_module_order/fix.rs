@@ -72,6 +72,7 @@ pub(super) fn reorder(scope: &SyntaxNode, entries: &[Entry]) -> Option<Edit> {
         }
     }
 
+    // Indentation is not inferred; rustfmt lays out the moved declarations.
     let mut ordered: Vec<_> = entries.iter().collect();
     ordered.sort_by_key(|entry| entry.group);
     let mut replacement = String::new();

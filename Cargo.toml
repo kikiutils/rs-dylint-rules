@@ -8,7 +8,7 @@ description = "Kiki's Dylint rules for Rust source organization."
 # documentation = "https://docs.rs/crate-name"
 # homepage = ""
 license = "MIT"
-readme = "./README.md"
+# readme = "./README.md"
 repository = "https://github.com/kikiutils/rs-dylint-rules"
 
 categories = ["development-tools", "command-line-utilities"]
