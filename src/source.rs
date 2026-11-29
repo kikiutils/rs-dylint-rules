@@ -7,7 +7,7 @@ use anyhow::{
 };
 use pathkit::{
     Path,
-    SyncFsOps,
+    sync_fs_ops::SyncFsOps,
 };
 use ra_ap_syntax::{
     Edition,

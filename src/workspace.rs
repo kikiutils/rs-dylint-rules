@@ -9,8 +9,8 @@ use std::{
 
 use pathkit::{
     Path,
-    SyncFsOps,
     path,
+    sync_fs_ops::SyncFsOps,
 };
 use ra_ap_syntax::TextRange;
 use rustc_lint::{

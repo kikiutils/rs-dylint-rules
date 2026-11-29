@@ -1,8 +1,8 @@
 use std::cell::OnceCell;
 
-use kikiutils::types::fx_collections::{
-    FxHashMap,
-    FxHashSet,
+use foldhash::{
+    HashMap,
+    HashSet,
 };
 use pathkit::Path;
 use ra_ap_syntax::AstNode;
@@ -173,12 +173,12 @@ impl Collector {
             .collect();
 
         let derives = self.derives.resolved(path, &workspace.modules);
-        let mut type_imports = FxHashMap::default();
+        let mut type_imports = HashMap::default();
         for fact in self.type_imports.file(path, &workspace.modules) {
             *type_imports.entry(fact.range).or_insert(false) |= fact.value;
         }
 
-        let local_module_segments: FxHashSet<_> = self
+        let local_module_segments: HashSet<_> = self
             .local_module_segments
             .file(path, &workspace.modules)
             .map(|fact| fact.range)

@@ -1,6 +1,6 @@
 use std::collections::hash_map::Entry;
 
-use kikiutils::types::fx_collections::FxHashMap;
+use foldhash::HashMap;
 use rustc_hir::def::{
     DefKind,
     Res,
@@ -52,7 +52,7 @@ impl Api {
 
 #[derive(Default)]
 pub(super) struct Catalog {
-    apis: FxHashMap<DefId, Selection>,
+    apis: HashMap<DefId, Selection>,
 }
 
 struct Selection {

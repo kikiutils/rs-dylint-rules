@@ -1,8 +1,8 @@
 use std::process;
 
 use pathkit::{
-    SyncFsOps,
     path,
+    sync_fs_ops::SyncFsOps,
 };
 use tempfile::TempDir;
 
@@ -141,10 +141,7 @@ pub(crate) fn read(directory: &TempDir, relative: &str) -> anyhow::Result<String
 
 pub(crate) fn write(directory: &TempDir, relative: &str, content: &str) -> anyhow::Result<()> {
     let file = path!(directory.path()) / relative;
-    if let Some(parent) = file.parent() {
-        parent.create_dir_all_sync()?;
-    }
-
+    file.create_parent_dir_all_sync()?;
     file.write_sync(content)?;
     Ok(())
 }

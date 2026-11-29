@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use kikiutils::types::fx_collections::FxHashMap;
+use foldhash::HashMap;
 use pathkit::Path;
 use ra_ap_syntax::TextRange;
 use rustc_hir::HirId;
@@ -45,11 +45,11 @@ impl<T> Facts<T> {
     }
 
     // One value per range, or None when facts recorded at the same range disagree.
-    pub(crate) fn resolved(&self, path: &Path, modules: &ModuleSources) -> FxHashMap<TextRange, Option<T>>
+    pub(crate) fn resolved(&self, path: &Path, modules: &ModuleSources) -> HashMap<TextRange, Option<T>>
     where
         T: Copy + PartialEq,
     {
-        let mut values = FxHashMap::default();
+        let mut values = HashMap::default();
         for fact in self.file(path, modules) {
             values
                 .entry(fact.range)

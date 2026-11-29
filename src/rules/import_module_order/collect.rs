@@ -1,4 +1,4 @@
-use kikiutils::types::fx_collections::FxHashSet;
+use foldhash::HashSet;
 use pathkit::Path;
 use ra_ap_syntax::AstNode;
 use rustc_hir::{
@@ -77,7 +77,7 @@ impl Collector {
     pub(crate) fn analyze(&self, path: &Path, source: &Source, workspace: &Workspace) -> RuleOutput {
         let root = source.parsed.syntax();
         let imports = self.facts.resolved(path, &workspace.modules);
-        let active: FxHashSet<_> = self
+        let active: HashSet<_> = self
             .facts
             .file(path, &workspace.modules)
             .flat_map(|fact| root.covering_element(fact.range).ancestors())
