@@ -34,11 +34,13 @@ pub(crate) fn inert_meta(meta: ast::Meta) -> bool {
         return true;
     }
 
-    // tokio: re-emits the function body as raw tokens inside an async block.
-    if meta
-        .path()
-        .is_some_and(|path| matches!(path.to_string().as_str(), "tokio::test" | "tokio::main"))
-    {
+    // These re-emit function bodies as raw tokens inside async blocks.
+    if meta.path().is_some_and(|path| {
+        matches!(
+            path.to_string().as_str(),
+            "tokio::test" | "tokio::main" | "async_trait::async_trait"
+        )
+    }) {
         return true;
     }
 
