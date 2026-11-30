@@ -36,17 +36,17 @@ fn analyze_syntax(root: &SyntaxNode, source: &str, mut report: impl FnMut(Issue)
                 | SyntaxKind::STMT_LIST
         )
     }) {
-        let mut previous = None;
+        let mut current = None;
 
-        for current in scope.children() {
-            let current = is_padding_element(&current).then_some(current);
-            if let (Some(previous), Some(current)) = (&previous, &current)
-                && let Some(issue) = check_pair(source, previous, current)
+        for next in scope.children() {
+            let next = is_padding_element(&next).then_some(next);
+            if let (Some(current), Some(next)) = (&current, &next)
+                && let Some(issue) = check_pair(source, current, next)
             {
                 report(issue);
             }
 
-            previous = current;
+            current = next;
         }
     }
 }
