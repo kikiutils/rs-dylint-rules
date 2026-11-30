@@ -267,6 +267,25 @@ mod tests {
     }
 
     #[test]
+    fn imports_of_the_name_through_a_local_module_count() {
+        for (source, expected) in [
+            ("use facade::Mutex;\nfn f() { marker(); }", true),
+            ("use facade::{inner::Mutex};\nfn f() { marker(); }", true),
+            ("use facade::RwLock;\nfn f() { marker(); }", false),
+        ] {
+            let blocked = super::Scopes::new([("toml", Some("Mutex"))].into_iter()).blocks_rewrite(
+                &name_ref(source, "marker"),
+                "toml",
+                Some("Mutex"),
+                &|_| None,
+                &|range| &source[range] == "facade",
+            );
+
+            assert_eq!(blocked, expected, "{source}");
+        }
+    }
+
+    #[test]
     fn cached_imports_apply_only_to_matching_names_in_the_same_module() {
         let source = r"
 mod outer {

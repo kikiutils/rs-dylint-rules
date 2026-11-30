@@ -214,15 +214,16 @@ mod tests {
     }
 
     #[test]
-    fn orders_groups_without_changing_import_tokens() {
-        let source = "use crate::{A as Alias, nested::*};\nmod child;\nuse std::{io, fmt};\n";
-        let issues = check(source);
-        assert_eq!(issues.len(), 1);
-        assert_eq!(issues[0].labels.len(), 1);
-        assert_eq!(
-            apply(source, &issues),
-            "use std::{io, fmt};\n\nmod child;\n\nuse crate::{A as Alias, nested::*};\n"
-        );
+    fn a_fix_labels_later_violations_while_unfixable_ones_stay_separate_issues() {
+        for (source, count, labels) in [
+            ("use crate::A;\nmod child;\nuse std::io;\n", 1, 1),
+            ("use crate::A;\n// barrier\nmod child;\nuse std::io;\n", 2, 0),
+        ] {
+            let issues = check(source);
+            assert_eq!(issues.len(), count, "{source}");
+            assert_eq!(issues[0].labels.len(), labels, "{source}");
+            assert!(issues[1..].iter().all(|issue| issue.fix.is_none()), "{source}");
+        }
     }
 
     #[test]
@@ -277,6 +278,10 @@ mod tests {
                 "#[rustfmt::skip]\nfn run() { use std::fmt;\n\nuse crate::A; }\n",
             ),
             (
+                "#[async_trait::async_trait]\nfn run() { use crate::A; use std::fmt; }\n",
+                "#[async_trait::async_trait]\nfn run() { use std::fmt;\n\nuse crate::A; }\n",
+            ),
+            (
                 "#[clippy::msrv = \"1.90.0\"]\nfn run() { use crate::A; use std::fmt; }\n",
                 "#[clippy::msrv = \"1.90.0\"]\nfn run() { use std::fmt;\n\nuse crate::A; }\n",
             ),
@@ -329,10 +334,15 @@ mod tests {
 
     #[test]
     fn mixed_or_unresolved_origins_are_diagnostic_only() {
-        for source in ["use {std::io, crate::A};\n", "use unresolved::Value;\n"] {
+        for (source, message) in [
+            ("use {std::io, crate::A};\n", super::MIXED),
+            ("use unresolved::Value;\n", super::UNRESOLVED),
+            ("use {std::io, crate::A, unresolved::Value};\n", super::UNRESOLVED),
+        ] {
             let issues = check(source);
-            assert_eq!(issues.len(), 1);
-            assert!(issues[0].fix.is_none());
+            assert_eq!(issues.len(), 1, "{source}");
+            assert_eq!(issues[0].message, message, "{source}");
+            assert!(issues[0].fix.is_none(), "{source}");
         }
     }
 

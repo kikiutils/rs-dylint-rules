@@ -134,6 +134,7 @@ mod tests {
     fn known_derives_and_their_helpers_allow_path_replacement() {
         for attributes in [
             "#[derive(Debug, serde::Serialize)] #[serde(rename_all = \"camelCase\")]",
+            "#[derive(\n    Debug,\n    serde::Serialize,\n)] #[serde(rename_all = \"camelCase\")]",
             "#[cfg_attr(all(), derive(serde::Serialize))] #[serde(rename_all = \"camelCase\")]",
             "#[cfg_attr(all(), derive(serde::Serialize), serde(rename_all = \"camelCase\"))]",
             "#[cfg_attr(all(), cfg_attr(all(), derive(serde::Serialize)))] #[cfg_attr(all(), serde(rename_all = \"camelCase\"))]",

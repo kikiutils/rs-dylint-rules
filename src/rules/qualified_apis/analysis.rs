@@ -161,3 +161,54 @@ fn first_segment(spelled: &str) -> Option<&str> {
     let first = spelled.split("::").next()?;
     (!first.is_empty() && !matches!(first, "crate" | "super")).then_some(first)
 }
+
+#[cfg(test)]
+mod tests {
+    use ra_ap_syntax::{
+        TextRange,
+        TextSize,
+    };
+
+    use crate::test_support::parse;
+
+    #[test]
+    fn a_span_matches_only_when_it_covers_exactly_the_spelled_tokens() {
+        for (source, covered, expected) in [
+            ("fn f() { proc::id(); }", "proc::id", Some(false)),
+            ("fn f(_: proc<u8>) {}", "proc", Some(false)),
+            ("fn f() { proc ::\n    id(); }", "proc ::\n    id", Some(false)),
+            (
+                "fn f() { /* 註解 */ proc /* origin */ ::id(); }",
+                "proc /* origin */ ::id",
+                Some(true),
+            ),
+            ("fn f() { other::id(); }", "other::id", None),
+            ("fn f() { proc::id(); }", "roc::id", None),
+            ("fn f() { proc::id(); }", "proc::id()", None),
+        ] {
+            let spelled = if covered == "proc" { "proc" } else { "proc::id" };
+            let start = source.find(covered).and_then(|start| TextSize::try_from(start).ok());
+            let range = TextRange::at(
+                start.expect("the source contains the covered text"),
+                TextSize::of(covered),
+            );
+
+            let matched = super::matching_node(&parse(source), range, spelled).map(|(_, commented)| commented);
+            assert_eq!(matched, expected, "{source}");
+        }
+    }
+
+    #[test]
+    fn only_paths_starting_in_the_use_site_scope_have_a_first_segment() {
+        for (spelled, expected) in [
+            ("Mutex", Some("Mutex")),
+            ("sync::Mutex", Some("sync")),
+            ("self::sync::Mutex", Some("sync")),
+            ("crate::sync::Mutex", None),
+            ("super::Mutex", None),
+            ("::std::sync::Mutex", None),
+        ] {
+            assert_eq!(super::first_segment(spelled), expected, "{spelled}");
+        }
+    }
+}

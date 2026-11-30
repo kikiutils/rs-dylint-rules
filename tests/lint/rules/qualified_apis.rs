@@ -5,7 +5,7 @@ use crate::support;
 const LINT: &str = "kiki_qualified_apis";
 const SERDE: &str = "serde={version=\"=1.0.229\",features=[\"derive\"]}";
 const SERDE_JSON: &str = "serde_json=\"=1.0.154\"";
-const TOKIO: &str = "tokio={version=\"=1.54.1\",features=[\"rt\",\"sync\"]}";
+const TOKIO: &str = "tokio={version=\"=1.54.1\",features=[\"io-util\",\"rt\",\"sync\"]}";
 const TRACING_SUBSCRIBER: &str = "tracing-subscriber={version=\"=0.3.23\",default-features=false,features=[\"fmt\"]}";
 
 fn fixture(source: &str, dependencies: &[&str]) -> anyhow::Result<support::Fixture> {
@@ -120,19 +120,22 @@ fn results_are_rewritten_even_without_an_anyhow_dependency() -> anyhow::Result<(
 
 #[test]
 fn same_named_runtime_apis_keep_their_crate() -> anyhow::Result<()> {
-    let source = r"use tokio::sync::{self, Mutex};
+    // `tokio::io::Error` re-exports the std type, which stays a std API.
+    let source = r"use tokio::io::Error;
+use tokio::sync::{self, Mutex};
 use tokio::task::spawn;
-pub async fn run(_: &Mutex<u8>, _: &sync::RwLock<u8>, _: &tokio::sync::Mutex<u8>) {
+pub async fn run(_: &Mutex<u8>, _: &sync::RwLock<u8>, _: &tokio::sync::Mutex<u8>, _: &Error) {
     let _ = (std::sync::mpsc::channel::<u8>(), tokio::sync::mpsc::channel::<u8>(1));
     let _ = spawn(async {});
 }
 ";
 
     assert_eq!(
-        fixed(source, &[TOKIO], 3)?,
-        r"use tokio::sync::{self, Mutex};
+        fixed(source, &[TOKIO], 4)?,
+        r"use tokio::io::Error;
+use tokio::sync::{self, Mutex};
 use tokio::task::spawn;
-pub async fn run(_: &tokio::sync::Mutex<u8>, _: &tokio::sync::RwLock<u8>, _: &tokio::sync::Mutex<u8>) {
+pub async fn run(_: &tokio::sync::Mutex<u8>, _: &tokio::sync::RwLock<u8>, _: &tokio::sync::Mutex<u8>, _: &std::io::Error) {
     let _ = (std::sync::mpsc::channel::<u8>(), tokio::sync::mpsc::channel::<u8>(1));
     let _ = tokio::task::spawn(async {});
 }
