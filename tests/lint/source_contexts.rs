@@ -42,6 +42,7 @@ fn a_symlink_to_a_module_outside_the_workspace_is_skipped() -> anyhow::Result<()
         support::read(&directory, local)?,
         "pub fn first() {}\n\npub fn second() {}\n"
     );
+
     assert_eq!(support::read(&outside, "outside.rs")?, source);
     assert!(link.is_symlink_sync()?);
     Ok(())
