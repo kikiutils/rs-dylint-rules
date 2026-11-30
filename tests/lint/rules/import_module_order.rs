@@ -18,7 +18,6 @@ fn declarations_are_classified_and_reordered() -> anyhow::Result<()> {
     for (source, expected) in [
         prefixed(""),
         prefixed("::"),
-        // A nested scope next to a module that is inactive in this compilation.
         (
             "mod child;\nfn run() {\n    use crate::child::Value;\n    use std::fmt;\n}\n#[cfg(any())] mod missing;\n".into(),
             "mod child;\nfn run() {\n    use std::fmt;\n\nuse crate::child::Value;\n}\n#[cfg(any())] mod missing;\n".into(),
@@ -154,15 +153,19 @@ pub fn value() { platform::value(); }
 
     let output = support::run(&directory, true, "kiki_import_module_order")?;
     assert!(output.status.success(), "{output:?}");
-    let fixed = support::source(&directory)?;
-    assert!(
-        fixed.starts_with("use std::fmt;\n\n#[cfg(unix)] mod linux;\n#[cfg(windows)] mod windows;"),
-        "{fixed}"
-    );
+    assert_eq!(
+        support::source(&directory)?,
+        r"use std::fmt;
 
-    assert!(
-        fixed.contains("#[cfg(windows)] use self::windows as platform;"),
-        "{fixed}"
+#[cfg(unix)] mod linux;
+#[cfg(windows)] mod windows;
+
+use self::definitions::Local;
+#[cfg(unix)] use self::linux as platform;
+#[cfg(windows)] use self::windows as platform;
+mod definitions { pub struct Local; }
+pub fn value() { platform::value(); }
+"
     );
 
     let output = support::run(&directory, false, "kiki_import_module_order")?;

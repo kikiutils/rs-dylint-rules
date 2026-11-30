@@ -17,7 +17,6 @@ pub(crate) const LINTS: &[&str] = &[
     "kiki_statement_padding",
 ];
 
-// Pinned so fixture builds stay reproducible.
 pub(crate) const ANYHOW: &str = "anyhow=\"=1.0.104\"";
 
 pub(crate) struct Fixture {
@@ -44,9 +43,7 @@ pub(crate) fn fixture_with(source: &str, files: &[(&str, &str)]) -> anyhow::Resu
         _temp: temp,
     };
 
-    // Fixtures share one target dir, and Cargo keys fingerprints and artifacts by package name
-    // rather than fixture path; a shared name lets another fixture's newer build make this
-    // fixture's lint run look fresh.
+    // Unique package names keep Cargo fingerprints distinct in the shared fixture target.
     let name = directory
         .file_name()
         .unwrap_or_default()
@@ -74,7 +71,7 @@ fn cargo(directory: &Path) -> process::Command {
     command
         .current_dir(directory)
         .env("RUSTUP_TOOLCHAIN", env!("RUSTUP_TOOLCHAIN"))
-        // Reuse dependency artifacts without sharing the outer test build's lock.
+        // Avoid contending with the outer test build's Cargo lock.
         .env("CARGO_TARGET_DIR", target);
 
     command

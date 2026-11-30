@@ -1,5 +1,52 @@
 use crate::support;
 
+#[cfg(unix)]
+#[test]
+fn a_symlink_to_a_module_outside_the_workspace_is_skipped() -> anyhow::Result<()> {
+    use pathkit::{
+        path,
+        sync_fs_ops::SyncFsOps,
+    };
+
+    let source = "pub fn first() {}\npub fn second() {}\n";
+    let local = "src/有 空白/local.rs";
+    let directory = support::fixture_with(
+        r#"#[path = "有 空白/local.rs"] pub mod local;
+#[path = "outside.rs"] pub mod outside;
+"#,
+        &[(local, source)],
+    )?;
+
+    let outside_temp = tempfile::tempdir()?;
+    let outside = path!(outside_temp.path());
+    support::write(&outside, "outside.rs", source)?;
+    let link = &*directory / "src/outside.rs";
+    link.symlink_to_sync(&outside / "outside.rs")?;
+
+    let lint = "kiki_statement_padding";
+    let output = support::run(&directory, false, lint)?;
+    assert!(output.status.success(), "{output:?}");
+    let diagnostics: Vec<_> = support::diagnostics(&output, lint).collect();
+    assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
+    let spans = diagnostics[0]["spans"].as_array().expect("diagnostic spans");
+    let file = spans
+        .iter()
+        .find(|span| span["is_primary"] == true)
+        .and_then(|span| span["file_name"].as_str());
+
+    assert!(file.is_some_and(|file| file.ends_with(local)), "{diagnostics:?}");
+
+    let output = support::run(&directory, true, lint)?;
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(
+        support::read(&directory, local)?,
+        "pub fn first() {}\n\npub fn second() {}\n"
+    );
+    assert_eq!(support::read(&outside, "outside.rs")?, source);
+    assert!(link.is_symlink_sync()?);
+    Ok(())
+}
+
 #[test]
 fn semantic_rules_preserve_shared_sources_while_padding_can_fix_them() -> anyhow::Result<()> {
     let shared = r"pub struct Value;

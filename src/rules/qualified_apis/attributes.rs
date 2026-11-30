@@ -130,26 +130,36 @@ mod tests {
     }
 
     #[test]
-    fn known_derives_and_their_helpers_allow_path_replacement() {
-        for attributes in [
-            "#[derive(Debug, serde::Serialize)] #[serde(rename_all = \"camelCase\")]",
-            "#[derive(\n    Debug,\n    serde::Serialize,\n)] #[serde(rename_all = \"camelCase\")]",
-            "#[cfg_attr(all(), derive(serde::Serialize))] #[serde(rename_all = \"camelCase\")]",
-            "#[cfg_attr(all(), derive(serde::Serialize), serde(rename_all = \"camelCase\"))]",
-            "#[cfg_attr(all(), cfg_attr(all(), derive(serde::Serialize)))] #[cfg_attr(all(), serde(rename_all = \"camelCase\"))]",
+    fn only_known_derives_and_their_helpers_allow_path_replacement() {
+        for (attributes, expected) in [
+            (
+                "#[derive(Debug, serde::Serialize)] #[serde(rename_all = \"camelCase\")]",
+                false,
+            ),
+            (
+                "#[derive(\n    Debug,\n    serde::Serialize,\n)] #[serde(rename_all = \"camelCase\")]",
+                false,
+            ),
+            (
+                "#[cfg_attr(all(), derive(serde::Serialize))] #[serde(rename_all = \"camelCase\")]",
+                false,
+            ),
+            (
+                "#[cfg_attr(all(), derive(serde::Serialize), serde(rename_all = \"camelCase\"))]",
+                false,
+            ),
+            (
+                "#[cfg_attr(all(), cfg_attr(all(), derive(serde::Serialize)))] #[cfg_attr(all(), serde(rename_all = \"camelCase\"))]",
+                false,
+            ),
+            ("#[derive(other::Observe)]", true),
+            (
+                "#[cfg_attr(all(), derive(Debug), serde(rename_all = \"camelCase\"))]",
+                true,
+            ),
+            ("#[derive(serde::Serialize)] #[observe]", true),
         ] {
-            assert!(!protected(attributes), "{attributes}");
-        }
-    }
-
-    #[test]
-    fn unknown_derives_attributes_and_unmatched_helpers_stay_protected() {
-        for attributes in [
-            "#[derive(other::Observe)]",
-            "#[cfg_attr(all(), derive(Debug), serde(rename_all = \"camelCase\"))]",
-            "#[derive(serde::Serialize)] #[observe]",
-        ] {
-            assert!(protected(attributes), "{attributes}");
+            assert_eq!(protected(attributes), expected, "{attributes}");
         }
     }
 }

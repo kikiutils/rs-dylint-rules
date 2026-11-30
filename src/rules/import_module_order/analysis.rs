@@ -215,14 +215,18 @@ mod tests {
 
     #[test]
     fn a_fix_labels_later_violations_while_unfixable_ones_stay_separate_issues() {
-        for (source, count, labels) in [
-            ("use crate::A;\nmod child;\nuse std::io;\n", 1, 1),
-            ("use crate::A;\n// barrier\nmod child;\nuse std::io;\n", 2, 0),
+        for (source, count, labels, fixable) in [
+            ("use crate::A;\nmod child;\nuse std::io;\n", 1, 1, true),
+            ("use crate::A;\n// barrier\nmod child;\nuse std::io;\n", 2, 0, false),
         ] {
             let issues = check(source);
             assert_eq!(issues.len(), count, "{source}");
             assert_eq!(issues[0].labels.len(), labels, "{source}");
-            assert!(issues[1..].iter().all(|issue| issue.fix.is_none()), "{source}");
+            assert_eq!(issues[0].fix.is_some(), fixable, "{source}");
+            for issue in &issues[1..] {
+                assert!(issue.labels.is_empty(), "{source}");
+                assert!(issue.fix.is_none(), "{source}");
+            }
         }
     }
 
@@ -328,7 +332,6 @@ mod tests {
             let issues = check(source);
             assert!(!issues.is_empty(), "{source}");
             assert!(issues.iter().all(|issue| issue.fix.is_none()), "{source}");
-            assert_eq!(apply(source, &issues), source);
         }
     }
 

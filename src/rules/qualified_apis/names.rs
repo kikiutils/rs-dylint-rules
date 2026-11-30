@@ -245,25 +245,27 @@ mod tests {
     }
 
     #[test]
-    fn only_cfg_gated_imports_of_the_name_count() {
-        let marked = |source: &str| {
-            super::Scopes::new([("toml", Some("Mutex"))].into_iter()).blocks_rewrite(
+    fn matching_cfg_gated_imports_and_globs_block_rewrites() {
+        for (source, expected) in [
+            ("#[cfg(feature = \"a\")] use a::Mutex;\nfn f() { marker(); }", true),
+            (
+                "#[cfg_attr(all(), cfg(unix))] use a::{Mutex};\nfn f() { marker(); }",
+                true,
+            ),
+            ("use a::Mutex;\nfn f() { marker(); }", false),
+            ("#[cfg(unix)] use a::*;\nfn f() { marker(); }", true),
+            ("#[cfg(unix)] use a::RwLock;\nfn f() { marker(); }", false),
+        ] {
+            let blocked = super::Scopes::new([("toml", Some("Mutex"))].into_iter()).blocks_rewrite(
                 &name_ref(source, "marker"),
                 "toml",
                 Some("Mutex"),
                 &|_| None,
                 &|_| false,
-            )
-        };
+            );
 
-        assert!(marked("#[cfg(feature = \"a\")] use a::Mutex;\nfn f() { marker(); }"));
-        assert!(marked(
-            "#[cfg_attr(all(), cfg(unix))] use a::{Mutex};\nfn f() { marker(); }"
-        ));
-
-        assert!(!marked("use a::Mutex;\nfn f() { marker(); }"));
-        assert!(marked("#[cfg(unix)] use a::*;\nfn f() { marker(); }"));
-        assert!(!marked("#[cfg(unix)] use a::RwLock;\nfn f() { marker(); }"));
+            assert_eq!(blocked, expected, "{source}");
+        }
     }
 
     #[test]

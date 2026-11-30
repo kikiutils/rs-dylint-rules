@@ -10,7 +10,6 @@ const SOURCE: &str = r"pub mod nested {
 }
 ";
 
-// All rules share one lint pass; enabling them together must not change any rule's output.
 #[test]
 fn inline_module_diagnostics_match_when_rules_are_enabled_together() -> anyhow::Result<()> {
     let directory = support::fixture(SOURCE)?;

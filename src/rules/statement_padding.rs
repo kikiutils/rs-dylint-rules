@@ -172,11 +172,6 @@ mod tests {
         collect(|report| super::analyze_syntax(&root, source, report))
     }
 
-    fn assert_fixed(source: &str, expected: &str) {
-        assert_eq!(apply(source, &check(source)), expected, "{source}");
-        assert!(check(expected).is_empty(), "{expected}");
-    }
-
     #[test]
     fn inserts_missing_blank_lines() {
         for (source, expected) in [
@@ -245,7 +240,8 @@ mod tests {
                 "fn run() {\n    #[allow(unused)]\n    work(\n        1,\n    );\n\n    finish();\n}\n",
             ),
         ] {
-            assert_fixed(source, expected);
+            assert_eq!(apply(source, &check(source)), expected, "{source}");
+            assert!(check(expected).is_empty(), "{expected}");
         }
     }
 
@@ -281,6 +277,24 @@ mod tests {
                 "{source}"
             );
         }
+    }
+
+    #[test]
+    fn a_multiline_statement_with_a_same_line_successor_is_diagnostic_only() {
+        let prefix = "fn run() {\n    ";
+        let statement = "work(\n        1,\n    );";
+        let source = format!("{prefix}{statement} finish();\n}}\n");
+        assert_eq!(
+            check(&source),
+            [Issue {
+                range: TextRange::at(TextSize::of(prefix), TextSize::of(statement)),
+                message:
+                    "expected a blank line after this multi-line statement; the next element starts on the same line"
+                        .into(),
+                labels: vec![],
+                fix: None,
+            }],
+        );
     }
 
     #[test]
