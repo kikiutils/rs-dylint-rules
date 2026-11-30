@@ -10,10 +10,9 @@ source "${SCRIPT_DIR}/libs/common.sh"
 source "${SCRIPT_DIR}/libs/windows/msvc.sh"
 
 # Constants/Variables
-readonly WINDOWS_TARGET='x86_64-pc-windows-msvc'
 # Dylint and Mordant exit successfully on warnings, so checks look for compiler diagnostics instead.
 readonly DIAGNOSTIC_PATTERN='^[^ ]+:[0-9]+:[0-9]+: (warning|error)'
-readonly UNUSED_IMPORT_PATTERN='^[^ ]+:[0-9]+:[0-9]+: (warning|error): unused imports?:'
+readonly UNUSED_IMPORT_PATTERN="${DIAGNOSTIC_PATTERN}: unused imports?:"
 
 # Functions
 parse_args() {
@@ -52,9 +51,9 @@ setup_target() {
     local sysroot
 
     if [[ "$1" == windows ]]; then
-        ensure_cargo_target "${WINDOWS_TARGET}" || return
+        ensure_cargo_target "${WINDOWS_MSVC_TARGET}" || return
         load_windows_msvc_env || return
-        target_args=(--target "${WINDOWS_TARGET}")
+        target_args=(--target "${WINDOWS_MSVC_TARGET}")
     else
         prepend_cargo_bin_to_path
         sysroot="$(rustc --print sysroot)" || return
