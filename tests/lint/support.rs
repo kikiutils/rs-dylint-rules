@@ -112,23 +112,24 @@ pub(crate) fn run_with_args(
     Ok(command.output()?)
 }
 
-pub(crate) fn messages(output: &process::Output) -> Vec<serde_json::Value> {
-    String::from_utf8_lossy(&output.stdout)
-        .lines()
-        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+pub(crate) fn messages(output: &process::Output) -> impl Iterator<Item = serde_json::Value> {
+    output
+        .stdout
+        .split(|byte| *byte == b'\n')
+        .filter_map(|line| serde_json::from_slice::<serde_json::Value>(line).ok())
         .filter(|message| message["reason"] == "compiler-message")
-        .collect()
 }
 
 pub(crate) fn diagnostics(output: &process::Output, lint: &str) -> Vec<serde_json::Value> {
-    messages(output)
-        .into_iter()
-        .filter(|message| message["message"]["code"]["code"] == lint)
-        .collect()
+    lint_messages(output, lint).collect()
 }
 
 pub(crate) fn has_lint(output: &process::Output, lint: &str) -> bool {
-    !diagnostics(output, lint).is_empty()
+    lint_messages(output, lint).next().is_some()
+}
+
+fn lint_messages<'a>(output: &'a process::Output, lint: &'a str) -> impl Iterator<Item = serde_json::Value> + 'a {
+    messages(output).filter(move |message| message["message"]["code"]["code"] == lint)
 }
 
 pub(crate) fn source(directory: &TempDir) -> anyhow::Result<String> {

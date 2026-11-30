@@ -44,7 +44,7 @@ fn inline_module_diagnostics_match_when_rules_are_enabled_together() -> anyhow::
 fn combined_fixes_converge_and_are_idempotent() -> anyhow::Result<()> {
     let directory = support::fixture(SOURCE)?;
     support::dependency(&directory, support::ANYHOW)?;
-    for _ in 0..4 {
+    for attempt in 1..=4 {
         let output = support::run_lints(&directory, true, support::LINTS)?;
         assert!(output.status.success(), "{output:?}");
         let checked = support::run_lints(&directory, false, support::LINTS)?;
@@ -52,6 +52,8 @@ fn combined_fixes_converge_and_are_idempotent() -> anyhow::Result<()> {
         if support::LINTS.iter().all(|lint| !support::has_lint(&checked, lint)) {
             break;
         }
+
+        assert!(attempt < 4, "{checked:?}");
     }
 
     let fixed = support::source(&directory)?;
@@ -67,12 +69,6 @@ use crate::nested::Value as Local;
 }
 "
     );
-
-    let output = support::run_lints(&directory, false, support::LINTS)?;
-    assert!(output.status.success(), "{output:?}");
-    for lint in support::LINTS {
-        assert!(!support::has_lint(&output, lint), "{lint}: {output:?}");
-    }
 
     let output = support::run_lints(&directory, true, support::LINTS)?;
     assert!(output.status.success(), "{output:?}");
