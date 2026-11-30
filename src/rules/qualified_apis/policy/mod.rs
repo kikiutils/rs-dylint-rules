@@ -7,6 +7,7 @@ use rustc_hir::def::{
 };
 use rustc_lint::LateContext;
 use rustc_span::{
+    Symbol,
     def_id::{
         CRATE_DEF_INDEX,
         CrateNum,
@@ -24,32 +25,39 @@ use self::families::{
 
 #[derive(Debug, PartialEq, Eq)]
 pub(super) struct Api {
-    pub(super) full: String,
-    // Byte offset of the required ending in `full`. `None` rejects every spelling.
-    tail_start: Option<usize>,
-    // The crate that `full` starts with.
-    pub(super) root: &'static str,
+    module: &'static str,
+    name: Symbol,
+    // The required suffix of the module path. `None` rejects every spelling.
+    tail: Option<&'static str>,
     // Whether a fix may start with `root::`.
     pub(super) root_available: bool,
 }
 
 impl Api {
-    fn tail(&self) -> Option<&str> {
-        self.tail_start.map(|start| &self.full[start..])
+    pub(super) fn root(&self) -> &'static str {
+        self.module.split_once("::").map_or(self.module, |(root, _)| root)
     }
 
-    pub(super) fn accepts(&self, spelled: &str) -> bool {
-        let spelled = spelled.strip_prefix("::").unwrap_or(spelled);
-        self.tail().is_some_and(|tail| {
-            spelled == tail || spelled.strip_suffix(tail).is_some_and(|prefix| prefix.ends_with("::"))
+    pub(super) fn full(&self) -> String {
+        format!("{}::{}", self.module, self.name)
+    }
+
+    pub(super) fn accepts(&self, mut from_end: impl Iterator<Item = Symbol>) -> bool {
+        self.tail.is_some_and(|tail| {
+            from_end.next() == Some(self.name)
+                && tail
+                    .rsplit("::")
+                    .all(|part| from_end.next().is_some_and(|symbol| symbol.as_str() == part))
         })
     }
 
     pub(super) fn message(&self) -> String {
-        match self.tail() {
-            None => format!("use `{}` instead of the standard `Result`", self.full),
-            Some(tail) if tail == self.full => format!("write this API as `{tail}`"),
-            Some(tail) => format!("write this API as `{tail}` or `{}`", self.full),
+        let module = self.module;
+        let name = self.name.as_str();
+        match self.tail {
+            None => format!("use `{module}::{name}` instead of the standard `Result`"),
+            Some(tail) if tail == module => format!("write this API as `{module}::{name}`"),
+            Some(tail) => format!("write this API as `{tail}::{name}` or `{module}::{name}`"),
         }
     }
 }
@@ -94,9 +102,9 @@ impl Catalog {
         };
 
         let api = Api {
-            full: "anyhow::Result".to_owned(),
-            tail_start: None,
-            root: "anyhow",
+            module: "anyhow",
+            name: sym::Result,
+            tail: None,
             root_available: true,
         };
 
@@ -113,23 +121,21 @@ impl Catalog {
             return;
         };
 
-        let root_name = family.krate();
-        let tail_start = Some(family.module.len() - family.spelling().len());
-
+        let tail = Some(family.spelling());
         for child in cx.tcx.module_children(module) {
             let Res::Def(kind, definition) = child.res else {
                 continue;
             };
 
-            let name = child.ident.name.as_str();
+            let name = child.ident.name;
             if !child.vis.is_public() || !family.members.selects(kind, name, definition.krate == krate) {
                 continue;
             }
 
             let api = Api {
-                full: format!("{}::{name}", family.module),
-                tail_start,
-                root: root_name,
+                module: family.module,
+                name,
+                tail,
                 root_available,
             };
 
@@ -138,21 +144,20 @@ impl Catalog {
     }
 
     fn select(&mut self, definition: DefId, api: Api, priority: u8) {
+        let candidate = Selection {
+            priority,
+            api: Some(api),
+        };
+
         match self.apis.entry(definition) {
             Entry::Vacant(entry) => {
-                entry.insert(Selection {
-                    priority,
-                    api: Some(api),
-                });
+                entry.insert(candidate);
             },
             Entry::Occupied(mut entry) => {
                 let selected = entry.get_mut();
                 if priority < selected.priority {
-                    *selected = Selection {
-                        priority,
-                        api: Some(api),
-                    };
-                } else if priority == selected.priority && selected.api.as_ref() != Some(&api) {
+                    *selected = candidate;
+                } else if priority == selected.priority && selected.api != candidate.api {
                     // Ambiguous policies must never depend on family iteration order.
                     selected.api = None;
                 }
@@ -164,16 +169,16 @@ impl Catalog {
 fn resolve(cx: &LateContext<'_>, root: DefId, path: &str) -> Option<DefId> {
     let mut definition = root;
     for segment in path.split("::").skip(1) {
-        definition = cx.tcx.module_children(definition).iter().find_map(|child| {
-            if !child.vis.is_public() || child.ident.name.as_str() != segment {
-                return None;
-            }
-
-            match child.res {
-                Res::Def(DefKind::Mod, definition) => Some(definition),
+        definition = cx
+            .tcx
+            .module_children(definition)
+            .iter()
+            .find_map(|child| match child.res {
+                Res::Def(DefKind::Mod, definition) if child.vis.is_public() && child.ident.name.as_str() == segment => {
+                    Some(definition)
+                },
                 _ => None,
-            }
-        })?;
+            })?;
     }
 
     Some(definition)
@@ -181,15 +186,12 @@ fn resolve(cx: &LateContext<'_>, root: DefId, path: &str) -> Option<DefId> {
 
 #[cfg(test)]
 mod tests {
-    use rustc_span::def_id::LOCAL_CRATE;
+    use rustc_span::{
+        create_default_session_globals_then,
+        def_id::LOCAL_CRATE,
+    };
 
     use super::*;
-
-    impl Catalog {
-        fn selected(&self) -> Option<&Api> {
-            self.apis.get(&DEFINITION)?.api.as_ref()
-        }
-    }
 
     const DEFINITION: DefId = DefId {
         krate: LOCAL_CRATE,
@@ -198,9 +200,9 @@ mod tests {
 
     fn api(module: &'static str) -> Api {
         Api {
-            full: format!("{module}::take"),
-            tail_start: Some(module.len() - "mem".len()),
-            root: "std",
+            module,
+            name: sym::forget,
+            tail: Some("mem"),
             root_available: true,
         }
     }
@@ -208,7 +210,7 @@ mod tests {
     #[test]
     fn priority_decides_the_route_regardless_of_insertion_order() {
         for reversed in [false, true] {
-            let mut entries = vec![(api("std::mem"), 0), (api("core::mem"), 1)];
+            let mut entries = [(api("std::mem"), 0), (api("core::mem"), 1)];
             if reversed {
                 entries.reverse();
             }
@@ -218,27 +220,34 @@ mod tests {
                 catalog.select(DEFINITION, api, priority);
             }
 
-            assert_eq!(catalog.selected(), Some(&api("std::mem")));
+            assert_eq!(catalog.get(DEFINITION), Some(&api("std::mem")));
         }
     }
 
     #[test]
     fn conflicting_policies_of_equal_priority_manage_nothing() {
         let mut catalog = Catalog::default();
-        catalog.select(DEFINITION, api("one::mem"), 0);
-        catalog.select(DEFINITION, api("two::mem"), 0);
-        assert!(catalog.selected().is_none());
+        catalog.select(DEFINITION, api("std::one::mem"), 0);
+        catalog.select(DEFINITION, api("std::two::mem"), 0);
+        assert!(catalog.get(DEFINITION).is_none());
     }
 
     #[test]
     fn spellings_must_end_with_the_whole_tail() {
-        let api = api("std::mem");
-        for spelled in ["mem::take", "std::mem::take", "::std::mem::take", "crate::mem::take"] {
-            assert!(api.accepts(spelled), "{spelled}");
-        }
+        create_default_session_globals_then(|| {
+            let api = api("std::mem");
+            for spelled in [
+                "mem::forget",
+                "std::mem::forget",
+                "::std::mem::forget",
+                "crate::mem::forget",
+            ] {
+                assert!(api.accepts(spelled.rsplit("::").map(Symbol::intern)), "{spelled}");
+            }
 
-        for spelled in ["take", "imem::take", "mem::take::inner", "memory::take"] {
-            assert!(!api.accepts(spelled), "{spelled}");
-        }
+            for spelled in ["forget", "imem::forget", "mem::forget::inner", "memory::forget"] {
+                assert!(!api.accepts(spelled.rsplit("::").map(Symbol::intern)), "{spelled}");
+            }
+        });
     }
 }

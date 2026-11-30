@@ -1,46 +1,15 @@
-use foldhash::HashMap;
 use ra_ap_syntax::{
     AstNode,
     SyntaxKind,
-    SyntaxNode,
-    SyntaxNodePtr,
     TextRange,
     ast,
 };
 
 use crate::syntax;
 
-#[derive(Default)]
-pub(super) struct Protection {
-    scopes: HashMap<SyntaxNodePtr, bool>,
-}
-
-impl Protection {
-    pub(super) fn protected(
-        &mut self,
-        node: &SyntaxNode,
-        resolve: &impl Fn(TextRange) -> Option<&'static [&'static str]>,
-    ) -> bool {
-        node.ancestors().any(|node| {
-            let protected = || protected_attrs(&node, resolve);
-            if syntax::is_scope(&node) {
-                *self.scopes.entry(SyntaxNodePtr::new(&node)).or_insert_with(protected)
-            } else {
-                protected()
-            }
-        })
-    }
-}
-
 // Replacing a path keeps the item and attribute order, so known derives and their
 // helpers are safe; unknown attribute macros may read the tokens literally.
-fn protected_attrs(node: &SyntaxNode, resolve: &impl Fn(TextRange) -> Option<&'static [&'static str]>) -> bool {
-    node.children()
-        .filter_map(ast::Attr::cast)
-        .any(|attribute| !attribute.meta().is_some_and(|meta| safe(meta, &attribute, resolve)))
-}
-
-fn safe(
+pub(super) fn safe(
     meta: ast::Meta,
     attribute: &ast::Attr,
     resolve: &impl Fn(TextRange) -> Option<&'static [&'static str]>,
@@ -53,8 +22,8 @@ fn safe(
         return true;
     }
 
-    if let Some(paths) = derive_list(&meta) {
-        return paths.into_iter().all(|range| resolve(range).is_some());
+    if let Some(known) = fold_derive_paths(&meta, true, |known, range| known && resolve(range).is_some()) {
+        return known;
     }
 
     meta.simple_name()
@@ -69,9 +38,7 @@ fn has_helper(
     attribute
         .syntax()
         .ancestors()
-        .find(|node| {
-            ast::Struct::can_cast(node.kind()) || ast::Enum::can_cast(node.kind()) || ast::Union::can_cast(node.kind())
-        })
+        .find(|node| matches!(node.kind(), SyntaxKind::STRUCT | SyntaxKind::ENUM | SyntaxKind::UNION))
         .is_some_and(|owner| {
             owner
                 .children()
@@ -90,26 +57,20 @@ fn derive_has_helper(
         return cfg.metas().any(|meta| derive_has_helper(meta, name, resolve));
     }
 
-    derive_list(&meta).is_some_and(|paths| {
-        paths
-            .into_iter()
-            .filter_map(resolve)
-            .any(|helpers| helpers.contains(&name))
+    fold_derive_paths(&meta, false, |found, range| {
+        found || resolve(range).is_some_and(|helpers| helpers.contains(&name))
     })
+    .unwrap_or(false)
 }
 
-// Path ranges in `derive(...)`, or None when the attribute is not a plain derive list.
-fn derive_list(meta: &ast::Meta) -> Option<Vec<TextRange>> {
+// Fold ranges in `derive(...)`, or return None when the attribute is not a plain derive list.
+fn fold_derive_paths<T>(meta: &ast::Meta, mut result: T, mut fold: impl FnMut(T, TextRange) -> T) -> Option<T> {
     let ast::Meta::TokenTreeMeta(meta) = meta else {
         return None;
     };
 
-    let path = meta
-        .path()?
-        .syntax()
-        .text()
-        .to_string()
-        .replace(char::is_whitespace, "");
+    let mut path = meta.path()?.syntax().text().to_string();
+    path.retain(|character| !character.is_whitespace());
 
     if !matches!(
         path.as_str(),
@@ -124,7 +85,6 @@ fn derive_list(meta: &ast::Meta) -> Option<Vec<TextRange>> {
         tree.r_paren_token()?.text_range().start(),
     );
 
-    let mut paths = Vec::new();
     let mut current: Option<TextRange> = None;
     for element in tree
         .syntax()
@@ -137,26 +97,37 @@ fn derive_list(meta: &ast::Meta) -> Option<Vec<TextRange>> {
 
         match element.kind() {
             SyntaxKind::WHITESPACE | SyntaxKind::COMMENT | SyntaxKind::DOC_COMMENT => {},
-            SyntaxKind::COMMA => paths.push(current.take()?),
+            SyntaxKind::COMMA => result = fold(result, current.take()?),
             _ => current = Some(current.map_or(element.text_range(), |range| range.cover(element.text_range()))),
         }
     }
 
-    paths.extend(current);
-    Some(paths)
+    if let Some(range) = current {
+        result = fold(result, range);
+    }
+
+    Some(result)
 }
 
 #[cfg(test)]
 mod tests {
-    use crate::test_support::name_ref;
+    use crate::{
+        syntax,
+        test_support::name_ref,
+    };
 
     fn protected(attributes: &str) -> bool {
         let source = format!("{attributes}\npub struct Value {{ field: JsonValue }}");
-        super::Protection::default().protected(&name_ref(&source, "JsonValue"), &|range| match &source[range] {
-            "serde::Serialize" => Some(&["serde"]),
-            "Debug" => Some(&[]),
-            _ => None,
-        })
+        let site = name_ref(&source, "JsonValue");
+        let mut protected = syntax::protected_by_attributes(|meta, attr| {
+            super::safe(meta, attr, &|range| match &source[range] {
+                "serde::Serialize" => Some(&["serde"]),
+                "Debug" => Some(&[]),
+                _ => None,
+            })
+        });
+
+        protected(&site)
     }
 
     #[test]

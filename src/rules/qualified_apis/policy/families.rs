@@ -1,17 +1,12 @@
 use rustc_hir::def::DefKind;
+use rustc_span::Symbol;
 
 pub(super) struct Family {
     pub(super) module: &'static str,
-    spelling: Spelling,
+    short: bool,
     pub(super) members: Members,
     // Lower wins when several families reach the same definition.
     pub(super) priority: u8,
-}
-
-// How much of `module` use sites must spell before a member.
-enum Spelling {
-    Last,
-    Whole,
 }
 
 pub(super) enum Members {
@@ -25,15 +20,15 @@ pub(super) enum Members {
 }
 
 impl Members {
-    pub(super) fn selects(&self, kind: DefKind, name: &str, owned: bool) -> bool {
+    pub(super) fn selects(&self, kind: DefKind, name: Symbol, owned: bool) -> bool {
         let data = matches!(
             kind,
             DefKind::Fn | DefKind::Struct | DefKind::Enum | DefKind::Union | DefKind::TyAlias
         );
 
         match self {
-            Self::Functions(excluded) => kind == DefKind::Fn && !excluded.contains(&name),
-            Self::Named(names) => kind != DefKind::Mod && names.contains(&name),
+            Self::Functions(excluded) => kind == DefKind::Fn && !excluded.contains(&name.as_str()),
+            Self::Named(names) => kind != DefKind::Mod && names.contains(&name.as_str()),
             Self::Data => data,
             Self::Owned { constants } => owned && (data || (*constants && kind == DefKind::Const)),
         }
@@ -42,17 +37,16 @@ impl Members {
 
 impl Family {
     const fn short(module: &'static str, members: Members) -> Self {
-        Self::new(module, Spelling::Last, members)
+        Self {
+            short: true,
+            ..Self::full(module, members)
+        }
     }
 
     const fn full(module: &'static str, members: Members) -> Self {
-        Self::new(module, Spelling::Whole, members)
-    }
-
-    const fn new(module: &'static str, spelling: Spelling, members: Members) -> Self {
         Self {
             module,
-            spelling,
+            short: false,
             members,
             priority: 0,
         }
@@ -68,9 +62,12 @@ impl Family {
     }
 
     pub(super) fn spelling(&self) -> &'static str {
-        match self.spelling {
-            Spelling::Last => self.module.rsplit("::").next().unwrap_or_default(),
-            Spelling::Whole => self.module,
+        if self.short
+            && let Some((_, last)) = self.module.rsplit_once("::")
+        {
+            last
+        } else {
+            self.module
         }
     }
 }

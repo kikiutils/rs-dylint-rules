@@ -1,7 +1,6 @@
-use foldhash::{
-    HashMap,
-    HashSet,
-};
+use std::iter::once;
+
+use foldhash::HashMap;
 use ra_ap_syntax::AstNode;
 use rustc_hir::{
     self as hir,
@@ -27,7 +26,7 @@ use super::{
     policy::Catalog,
 };
 use crate::{
-    diagnostic::RuleOutput,
+    diagnostic::Issue,
     facts::Facts,
     source::Source,
     workspace::{
@@ -36,11 +35,18 @@ use crate::{
     },
 };
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 struct Use {
     api: DefId,
     spelled: Symbol,
     via_local_module: bool,
+}
+
+#[derive(Default)]
+struct ImportSegment {
+    // Only the last segment records the import's namespace.
+    type_import: Option<bool>,
+    local_module: bool,
 }
 
 #[derive(Default)]
@@ -49,11 +55,7 @@ pub(crate) struct Collector {
     spelling: String,
     uses: Facts<Use>,
     derives: Facts<&'static [&'static str]>,
-    // Keyed by the range of the import's last path segment.
-    type_imports: Facts<bool>,
-    // Use-tree path segments that name a local module, keyed by segment range.
-    // A nested tree's prefix is a separate HIR path, so each segment is recorded on its own.
-    local_module_segments: Facts<()>,
+    import_segments: Facts<ImportSegment>,
 }
 
 impl Collector {
@@ -79,12 +81,19 @@ impl Collector {
         // binds is visited separately.
         if matches!(cx.tcx.hir_owner_node(id.owner), hir::OwnerNode::Item(item) if matches!(item.kind, hir::ItemKind::Use(..)))
         {
-            if let Some(segment) = path.segments.last() {
-                let types = path.res.ns() == Some(Namespace::TypeNS);
-                self.type_imports.record(cx, workspace, segment.ident.span, id, types);
-                for segment in path.segments.iter().filter(|segment| local_module(segment)) {
-                    self.local_module_segments
-                        .record(cx, workspace, segment.ident.span, id, ());
+            if let Some((last, prefix)) = path.segments.split_last() {
+                // The prefix of a nested use tree is a separate HIR path.
+                let binding = (last, Some(path.res.ns() == Some(Namespace::TypeNS)));
+                for (segment, type_import) in once(binding).chain(prefix.iter().map(|segment| (segment, None))) {
+                    let local_module = local_module(segment);
+                    if type_import.is_some() || local_module {
+                        let fact = ImportSegment {
+                            type_import,
+                            local_module,
+                        };
+
+                        self.import_segments.record(cx, workspace, segment.ident.span, id, fact);
+                    }
                 }
             }
 
@@ -114,10 +123,7 @@ impl Collector {
         };
 
         let segments = &path.segments[..=index];
-        if segments
-            .iter()
-            .any(|segment| segment.ident.name != kw::PathRoot && segment.ident.span.from_expansion())
-        {
+        if api.accepts(segments.iter().rev().map(|segment| segment.ident.name)) {
             return;
         }
 
@@ -128,13 +134,15 @@ impl Collector {
                 spelled.push_str("::");
             }
 
-            if segment.ident.name != kw::PathRoot {
-                spelled.push_str(segment.ident.as_str());
+            if segment.ident.name == kw::PathRoot {
+                continue;
             }
-        }
 
-        if api.accepts(spelled) {
-            return;
+            if segment.ident.span.from_expansion() {
+                return;
+            }
+
+            spelled.push_str(segment.ident.as_str());
         }
 
         let span = path.span.with_hi(segments[index].ident.span.hi());
@@ -151,9 +159,9 @@ impl Collector {
         );
     }
 
-    pub(crate) fn analyze(&mut self, file: &ModuleFile, source: &Source) -> RuleOutput {
+    pub(crate) fn analyze(&mut self, file: &ModuleFile, source: &Source, report: impl FnMut(Issue)) {
         let Some(catalog) = self.catalog.as_ref() else {
-            return RuleOutput::default();
+            return;
         };
 
         let uses = self.uses.resolve(file);
@@ -172,24 +180,25 @@ impl Collector {
             .collect();
 
         if accesses.is_empty() {
-            return RuleOutput::default();
+            return;
         }
 
         let derives = self.derives.resolve(file);
-        let mut type_imports = HashMap::default();
-        for fact in self.type_imports.take(file) {
-            *type_imports.entry(fact.range).or_insert(false) |= fact.value;
+        let mut import_segments = HashMap::<_, ImportSegment>::default();
+        for fact in self.import_segments.take(file) {
+            let segment = import_segments.entry(fact.range).or_default();
+            segment.type_import = segment.type_import.max(fact.value.type_import);
+            segment.local_module |= fact.value.local_module;
         }
-
-        let local_module_segments: HashSet<_> = self.local_module_segments.take(file).map(|fact| fact.range).collect();
 
         analysis::analyze(
             source.parsed.syntax(),
             accesses,
             &|range| derives.get(&range).copied().flatten(),
-            &|range| type_imports.get(&range).copied(),
-            &|range| local_module_segments.contains(&range),
-        )
+            &|range| import_segments.get(&range).and_then(|segment| segment.type_import),
+            &|range| import_segments.get(&range).is_some_and(|segment| segment.local_module),
+            report,
+        );
     }
 }
 

@@ -12,13 +12,16 @@ use ra_ap_syntax::{
 use rustc_span::Symbol;
 
 use super::{
-    attributes::Protection,
+    attributes,
     names,
     policy::Api,
 };
-use crate::diagnostic::{
-    Edit,
-    RuleOutput,
+use crate::{
+    diagnostic::{
+        Edit,
+        Issue,
+    },
+    syntax,
 };
 
 pub(super) struct Access<'a> {
@@ -37,16 +40,16 @@ pub(super) fn analyze(
     derive: &impl Fn(TextRange) -> Option<&'static [&'static str]>,
     type_import: &impl Fn(TextRange) -> Option<bool>,
     local_module_segment: &impl Fn(TextRange) -> bool,
-) -> RuleOutput {
+    mut report: impl FnMut(Issue),
+) {
     accesses.sort_by_key(|access| access.range.start());
-    let mut output = RuleOutput::default();
     let mut scopes = names::Scopes::new(
         accesses
             .iter()
-            .map(|access| (access.api.root, first_segment(access.spelled.as_str()))),
+            .map(|access| (access.api.root(), first_segment(access.spelled.as_str()))),
     );
 
-    let mut protection = Protection::default();
+    let mut protected = syntax::protected_by_attributes(|meta, attr| attributes::safe(meta, attr, derive));
     for access in &accesses {
         let spelled = access.spelled.as_str();
         let Some((node, commented)) = matching_node(root, access.range, spelled) else {
@@ -56,36 +59,28 @@ pub(super) fn analyze(
         let rewritable = access.api.root_available
             && !access.via_local_module
             && !commented
-            && !node.ancestors().any(|node| {
-                matches!(
-                    node.kind(),
-                    SyntaxKind::ATTR | SyntaxKind::MACRO_RULES | SyntaxKind::MACRO_DEF
-                )
+            && node.ancestors().all(|node| match node.kind() {
+                SyntaxKind::ATTR | SyntaxKind::MACRO_RULES | SyntaxKind::MACRO_DEF => false,
+                _ => ast::MacroCall::cast(node).is_none_or(|call| expression_macro(&call)),
             })
-            && node
-                .ancestors()
-                .filter_map(ast::MacroCall::cast)
-                .all(|call| expression_macro(&call))
-            && !protection.protected(&node, derive)
+            && !protected(&node)
             && !scopes.blocks_rewrite(
                 &node,
-                access.api.root,
+                access.api.root(),
                 first_segment(spelled),
                 type_import,
                 local_module_segment,
             );
 
-        output.report(
+        report(Issue::new(
             access.range,
             access.api.message(),
             rewritable.then(|| Edit {
                 range: access.range,
-                replacement: access.api.full.clone().into(),
+                replacement: access.api.full().into(),
             }),
-        );
+        ));
     }
-
-    output
 }
 
 // Generated code can reuse a span for other tokens.
