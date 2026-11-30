@@ -141,7 +141,6 @@ fn declared_name(item: ast::Item) -> Option<ast::Name> {
     }
 }
 
-// Visit the bindings in a use tree with one buffer for the current route.
 fn imports(tree: &ast::UseTree, route: &mut String, visit: &mut impl FnMut(&ast::UseTree, Option<&str>)) {
     let len = route.len();
     if let Some(path) = tree.path() {

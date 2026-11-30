@@ -23,7 +23,6 @@ fn diagnostics(directory: &Path) -> anyhow::Result<usize> {
     Ok(support::diagnostics(&output, LINT).count())
 }
 
-// Asserts the expected number of diagnostics, then returns the fixed source once it is clean.
 fn fixed(source: &str, dependencies: &[&str], expected: usize) -> anyhow::Result<String> {
     let directory = fixture(source, dependencies)?;
     assert_eq!(diagnostics(&directory)?, expected, "{source}");
@@ -31,15 +30,6 @@ fn fixed(source: &str, dependencies: &[&str], expected: usize) -> anyhow::Result
     assert!(output.status.success(), "{output:?}");
     assert_eq!(diagnostics(&directory)?, 0, "{}", support::source(&directory)?);
     support::source(&directory)
-}
-
-fn diagnosed_without_fix(source: &str, dependencies: &[&str], expected: usize) -> anyhow::Result<()> {
-    let directory = fixture(source, dependencies)?;
-    assert_eq!(diagnostics(&directory)?, expected, "{source}");
-    let output = support::run(&directory, true, LINT)?;
-    assert!(output.status.success(), "{output:?}");
-    assert_eq!(support::source(&directory)?, source);
-    Ok(())
 }
 
 #[test]
@@ -129,15 +119,6 @@ fn results_are_rewritten_even_without_an_anyhow_dependency() -> anyhow::Result<(
 }
 
 #[test]
-fn results_are_only_diagnosed_when_anyhow_is_shadowed() -> anyhow::Result<()> {
-    diagnosed_without_fix(
-        "mod anyhow {}\npub fn unit() -> Result<(), u8> { Ok(()) }\n",
-        &[support::ANYHOW],
-        1,
-    )
-}
-
-#[test]
 fn same_named_runtime_apis_keep_their_crate() -> anyhow::Result<()> {
     let source = r"use tokio::sync::{self, Mutex};
 use tokio::task::spawn;
@@ -186,63 +167,83 @@ pub fn text(kind: std::io::ErrorKind) -> String {
 }
 
 #[test]
-fn other_macro_arguments_are_only_diagnosed() -> anyhow::Result<()> {
-    diagnosed_without_fix(
-        "use std::process::id;\nmacro_rules! same { ($value:expr) => { $value } }\npub fn value() -> u32 { same!(id()) }\n",
-        &[],
-        1,
-    )
-}
-
-#[test]
-fn names_imported_under_cfg_are_only_diagnosed() -> anyhow::Result<()> {
-    diagnosed_without_fix(
-        "#[cfg(unix)]\nuse std::io::Error;\n#[cfg(not(unix))]\nuse std::fmt::Error;\npub fn check(_: Error) {}\n",
-        &[],
-        1,
-    )
-}
-
-#[test]
-fn known_derives_allow_fixes_inside_items_and_report_once() -> anyhow::Result<()> {
-    let source = r#"use serde_json::Value;
+fn single_use_sites_become_full_paths() -> anyhow::Result<()> {
+    let cases: [(&str, &[&str], &str, &str); 5] = [
+        // Derive expansions repeat the field path; it is still reported once.
+        (
+            r#"use serde_json::Value;
 #[derive(Debug, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Record { pub value: Option<Value> }
-"#;
+"#,
+            &[SERDE, SERDE_JSON],
+            "Option<Value>",
+            "Option<serde_json::Value>",
+        ),
+        (
+            "#![no_std]\nuse core::fmt::Result;\npub fn done() -> Result { Ok(()) }\n",
+            &[],
+            "-> Result",
+            "-> core::fmt::Result",
+        ),
+        (
+            "use std::fmt::{self, Error};\npub fn f() -> fmt::Result { Err(Error) }\n",
+            &[],
+            "Err(Error)",
+            "Err(std::fmt::Error)",
+        ),
+        (
+            "use tokio::sync::mpsc::error::SendError;\npub fn f(_: SendError<u8>) {}\n",
+            &[TOKIO],
+            "(_: SendError",
+            "(_: tokio::sync::mpsc::error::SendError",
+        ),
+        // The `fmt` module shares its name with the managed `fmt()` and stays unmanaged.
+        (
+            r"use tracing_subscriber::fmt;
+pub fn layer() -> Option<fmt::format::Compact> {
+    let _ = fmt::layer::<tracing_subscriber::Registry>();
+    None
+}
+",
+            &[TRACING_SUBSCRIBER],
+            "= fmt::layer",
+            "= tracing_subscriber::fmt::layer",
+        ),
+    ];
 
-    assert_eq!(
-        fixed(source, &[SERDE, SERDE_JSON], 1)?,
-        source.replace("Option<Value>", "Option<serde_json::Value>")
-    );
+    for (source, dependencies, from, to) in cases {
+        assert_eq!(fixed(source, dependencies, 1)?, source.replace(from, to));
+    }
 
     Ok(())
 }
 
 #[test]
-fn no_std_crates_are_fixed_with_core_paths() -> anyhow::Result<()> {
-    let source = "#![no_std]\nuse core::fmt::Result;\npub fn done() -> Result { Ok(()) }\n";
-    assert_eq!(
-        fixed(source, &[], 1)?,
-        source.replace("-> Result", "-> core::fmt::Result")
-    );
-
-    Ok(())
-}
-
-#[test]
-fn paths_with_comments_are_only_diagnosed() -> anyhow::Result<()> {
-    diagnosed_without_fix(
-        "use std::process as proc;\npub fn id() -> u32 { proc /* origin */ ::id() }\n",
-        &[],
-        1,
-    )
-}
-
-#[test]
-fn apis_reached_through_local_modules_are_only_diagnosed() -> anyhow::Result<()> {
-    diagnosed_without_fix(
-        r"mod facade {
+fn unsafe_rewrites_are_only_diagnosed() -> anyhow::Result<()> {
+    let cases: [(&str, &[&str], usize); 6] = [
+        (
+            "mod anyhow {}\npub fn unit() -> Result<(), u8> { Ok(()) }\n",
+            &[support::ANYHOW],
+            1,
+        ),
+        (
+            "use std::process::id;\nmacro_rules! same { ($value:expr) => { $value } }\npub fn value() -> u32 { same!(id()) }\n",
+            &[],
+            1,
+        ),
+        (
+            "#[cfg(unix)]\nuse std::io::Error;\n#[cfg(not(unix))]\nuse std::fmt::Error;\npub fn check(_: Error) {}\n",
+            &[],
+            1,
+        ),
+        (
+            "use std::process as proc;\npub fn id() -> u32 { proc /* origin */ ::id() }\n",
+            &[],
+            1,
+        ),
+        (
+            r"mod facade {
     #[cfg(any())]
     pub use loom::sync::Mutex;
     #[cfg(not(any()))]
@@ -251,15 +252,11 @@ fn apis_reached_through_local_modules_are_only_diagnosed() -> anyhow::Result<()>
 use facade::Mutex;
 pub fn locks(_: &Mutex<u8>, _: &facade::Mutex<u8>, _: &crate::facade::Mutex<u8>) {}
 ",
-        &[],
-        3,
-    )
-}
-
-#[test]
-fn apis_reached_through_grouped_or_parent_local_imports_are_only_diagnosed() -> anyhow::Result<()> {
-    diagnosed_without_fix(
-        r"mod facade {
+            &[],
+            3,
+        ),
+        (
+            r"mod facade {
     #[cfg(any())]
     pub use loom::sync::{Mutex, RwLock};
     #[cfg(not(any()))]
@@ -272,46 +269,18 @@ pub mod child {
     pub fn locks(_: &super::Mutex<u8>, _: &Imported<u8>) {}
 }
 ",
-        &[],
-        4,
-    )
-}
+            &[],
+            4,
+        ),
+    ];
 
-#[test]
-fn unit_struct_values_are_written_out() -> anyhow::Result<()> {
-    let source = "use std::fmt::{self, Error};\npub fn f() -> fmt::Result { Err(Error) }\n";
-    assert_eq!(
-        fixed(source, &[], 1)?,
-        source.replace("Err(Error)", "Err(std::fmt::Error)")
-    );
-
-    Ok(())
-}
-
-#[test]
-fn channel_error_modules_are_managed() -> anyhow::Result<()> {
-    let source = "use tokio::sync::mpsc::error::SendError;\npub fn f(_: SendError<u8>) {}\n";
-    assert_eq!(
-        fixed(source, &[TOKIO], 1)?,
-        source.replace("(_: SendError", "(_: tokio::sync::mpsc::error::SendError")
-    );
-
-    Ok(())
-}
-
-#[test]
-fn modules_named_like_managed_functions_stay_unmanaged() -> anyhow::Result<()> {
-    let source = r"use tracing_subscriber::fmt;
-pub fn layer() -> Option<fmt::format::Compact> {
-    let _ = fmt::layer::<tracing_subscriber::Registry>();
-    None
-}
-";
-
-    assert_eq!(
-        fixed(source, &[TRACING_SUBSCRIBER], 1)?,
-        source.replace("= fmt::layer", "= tracing_subscriber::fmt::layer")
-    );
+    for (source, dependencies, expected) in cases {
+        let directory = fixture(source, dependencies)?;
+        assert_eq!(diagnostics(&directory)?, expected, "{source}");
+        let output = support::run(&directory, true, LINT)?;
+        assert!(output.status.success(), "{output:?}");
+        assert_eq!(support::source(&directory)?, source);
+    }
 
     Ok(())
 }

@@ -29,7 +29,6 @@ pub(super) struct Api {
     name: Symbol,
     // The required suffix of the module path. `None` rejects every spelling.
     tail: Option<&'static str>,
-    // Whether a fix may start with `root::`.
     pub(super) root_available: bool,
 }
 

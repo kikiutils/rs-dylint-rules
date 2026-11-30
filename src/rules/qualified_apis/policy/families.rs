@@ -10,11 +10,10 @@ pub(super) struct Family {
 }
 
 pub(super) enum Members {
-    Functions(&'static [&'static str]),
-    // Named functions and types; a module with the same name stays unmanaged.
+    Functions { except: &'static [&'static str] },
+    // A module sharing a listed name stays unmanaged.
     Named(&'static [&'static str]),
-    // Every public function and type.
-    Data,
+    FunctionsAndTypes,
     // Items defined by the family's own crate rather than re-exported into it.
     Owned { constants: bool },
 }
@@ -27,9 +26,9 @@ impl Members {
         );
 
         match self {
-            Self::Functions(excluded) => kind == DefKind::Fn && !excluded.contains(&name.as_str()),
+            Self::Functions { except } => kind == DefKind::Fn && !except.contains(&name.as_str()),
             Self::Named(names) => kind != DefKind::Mod && names.contains(&name.as_str()),
-            Self::Data => data,
+            Self::FunctionsAndTypes => data,
             Self::Owned { constants } => owned && (data || (*constants && kind == DefKind::Const)),
         }
     }
@@ -77,36 +76,36 @@ const PRELUDE: &[&str] = &["drop", "size_of", "size_of_val", "align_of", "align_
 
 pub(super) const FAMILIES: &[Family] = &[
     Family::short("std::process", Members::Owned { constants: false }),
-    Family::short("std::env", Members::Functions(&[])),
-    Family::short("std::mem", Members::Functions(PRELUDE)),
-    Family::short("std::ptr", Members::Functions(&[])),
-    Family::short("std::thread", Members::Functions(&[])),
+    Family::short("std::env", Members::Functions { except: &[] }),
+    Family::short("std::mem", Members::Functions { except: PRELUDE }),
+    Family::short("std::ptr", Members::Functions { except: &[] }),
+    Family::short("std::thread", Members::Functions { except: &[] }),
     Family::short("std::thread", Members::Named(&["JoinHandle", "Builder"])),
     Family::full("std::sync", Members::Named(&["Mutex", "RwLock"])),
     Family::full("std::time", Members::Named(&["Instant"])),
-    Family::short("std::io", Members::Functions(&[])),
+    Family::short("std::io", Members::Functions { except: &[] }),
     Family::short("std::io", Members::Named(&["Error", "ErrorKind", "Result"])),
     Family::short("std::fmt", Members::Named(&["Error", "Result"])),
-    Family::full("std::sync::mpsc", Members::Data),
+    Family::full("std::sync::mpsc", Members::FunctionsAndTypes),
     // std re-exports these definitions; core paths serve no_std crates.
-    Family::short("core::mem", Members::Functions(PRELUDE)).fallback(),
-    Family::short("core::ptr", Members::Functions(&[])).fallback(),
+    Family::short("core::mem", Members::Functions { except: PRELUDE }).fallback(),
+    Family::short("core::ptr", Members::Functions { except: &[] }).fallback(),
     Family::short("core::fmt", Members::Named(&["Error", "Result"])).fallback(),
     Family::full("anyhow", Members::Named(&["Error", "Result"])),
     Family::full("tokio::io", Members::Owned { constants: false }),
-    Family::full("tokio::task", Members::Functions(&[])),
+    Family::full("tokio::task", Members::Functions { except: &[] }),
     Family::full("tokio::task", Members::Named(&["JoinHandle", "JoinError", "JoinSet"])),
     Family::full("tokio::process", Members::Owned { constants: false }),
     Family::full("tokio::sync", Members::Named(&["Mutex", "RwLock"])),
     Family::full("tokio::time", Members::Named(&["Instant"])),
-    Family::full("tokio::sync::mpsc", Members::Data),
-    Family::full("tokio::sync::oneshot", Members::Data),
-    Family::full("tokio::sync::broadcast", Members::Data),
-    Family::full("tokio::sync::watch", Members::Data),
-    Family::full("tokio::sync::mpsc::error", Members::Data),
-    Family::full("tokio::sync::oneshot::error", Members::Data),
-    Family::full("tokio::sync::broadcast::error", Members::Data),
-    Family::full("tokio::sync::watch::error", Members::Data),
+    Family::full("tokio::sync::mpsc", Members::FunctionsAndTypes),
+    Family::full("tokio::sync::oneshot", Members::FunctionsAndTypes),
+    Family::full("tokio::sync::broadcast", Members::FunctionsAndTypes),
+    Family::full("tokio::sync::watch", Members::FunctionsAndTypes),
+    Family::full("tokio::sync::mpsc::error", Members::FunctionsAndTypes),
+    Family::full("tokio::sync::oneshot::error", Members::FunctionsAndTypes),
+    Family::full("tokio::sync::broadcast::error", Members::FunctionsAndTypes),
+    Family::full("tokio::sync::watch::error", Members::FunctionsAndTypes),
     Family::full("parking_lot", Members::Named(&["Mutex", "RwLock"])),
     // The root `tracing_subscriber::fmt()` re-export wins over `fmt::fmt()`.
     Family::full("tracing_subscriber", Members::Named(&["fmt"])),

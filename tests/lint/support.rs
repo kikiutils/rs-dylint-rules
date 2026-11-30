@@ -37,7 +37,6 @@ pub(crate) fn fixture(source: &str) -> anyhow::Result<Fixture> {
     fixture_with(source, &[])
 }
 
-// Creates a fixture crate with `src/lib.rs` plus extra files relative to the crate root.
 pub(crate) fn fixture_with(source: &str, files: &[(&str, &str)]) -> anyhow::Result<Fixture> {
     let temp = tempfile::Builder::new().prefix("lint-fixture-").tempdir()?;
     let directory = Fixture {

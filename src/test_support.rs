@@ -14,7 +14,6 @@ pub(crate) fn parse(source: &str) -> SyntaxNode {
     }
 }
 
-// The first name reference spelled `name`; the returned node keeps the tree alive.
 pub(crate) fn name_ref(source: &str, name: &str) -> SyntaxNode {
     parse(source)
         .descendants()

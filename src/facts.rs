@@ -43,7 +43,7 @@ impl<T> Facts<T> {
         });
     }
 
-    // One value per range, or None when facts recorded at the same range disagree.
+    // Facts recorded at the same range that disagree resolve to None.
     pub(crate) fn resolve(&mut self, file: &ModuleFile) -> HashMap<TextRange, Option<T>>
     where
         T: Copy + Eq,
