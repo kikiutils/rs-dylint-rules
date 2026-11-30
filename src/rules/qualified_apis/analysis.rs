@@ -56,7 +56,7 @@ pub(super) fn analyze(
             continue;
         };
 
-        let rewritable = access.api.root_available
+        let rewritable = access.api.can_suggest_root
             && !access.via_local_module
             && !commented
             && node.ancestors().all(|node| match node.kind() {

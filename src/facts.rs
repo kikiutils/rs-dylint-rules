@@ -43,8 +43,8 @@ impl<T> Facts<T> {
         });
     }
 
-    // Facts recorded at the same range that disagree resolve to None.
-    pub(crate) fn resolve(&mut self, file: &ModuleFile) -> HashMap<TextRange, Option<T>>
+    // A range observed with conflicting values remains present with no resolved value.
+    pub(crate) fn take_resolved(&mut self, file: &ModuleFile) -> HashMap<TextRange, Option<T>>
     where
         T: Copy + Eq,
     {

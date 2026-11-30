@@ -57,9 +57,8 @@ fn check_scope(
     report: &mut impl FnMut(Issue),
 ) {
     let mut entries = Vec::new();
-    // An import that cannot be classified may hide an ordering barrier, even when it is
-    // inactive in this compilation, so the scope is diagnosed without a fix.
-    let mut uncertain = false;
+    // Even an inactive import can belong to a different group in another configuration.
+    let mut has_unclassified_import = false;
 
     for item in scope.children().filter_map(ast::Item::cast) {
         let node = item.syntax();
@@ -70,7 +69,7 @@ fn check_scope(
                 match classify(&tree, resolve) {
                     Ok(group) => group,
                     Err(message) => {
-                        uncertain = true;
+                        has_unclassified_import = true;
                         if is_active(node) {
                             report(Issue::new(node.text_range(), message, None));
                         }
@@ -79,7 +78,9 @@ fn check_scope(
                     },
                 }
             },
-            ast::Item::Module(module) if module.semicolon_token().is_some() && !is_test_module(module) => Group::Module,
+            ast::Item::Module(module) if module.semicolon_token().is_some() && !is_test_only_module(module) => {
+                Group::Module
+            },
             _ => continue,
         };
 
@@ -100,7 +101,7 @@ fn check_scope(
 
     let Some(first) = violations.next() else { return };
 
-    let fix = if uncertain || protected(scope) {
+    let fix = if has_unclassified_import || protected(scope) {
         None
     } else {
         reorder(scope, source, &entries)
@@ -118,9 +119,8 @@ fn check_scope(
     }
 }
 
-// `#[cfg(test)] mod tests;` conventionally trails the file, so it neither takes
-// part in ordering nor counts as a module section.
-fn is_test_module(module: &ast::Module) -> bool {
+// Test-only module declarations conventionally trail the file.
+fn is_test_only_module(module: &ast::Module) -> bool {
     module.attrs().any(|attribute| {
         let Some(ast::Meta::CfgMeta(meta)) = attribute.meta() else {
             return false;

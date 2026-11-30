@@ -12,8 +12,7 @@ pub(crate) fn is_scope(node: &SyntaxNode) -> bool {
     )
 }
 
-// These attributes do not inspect the rewritten item tokens.
-// Check every cfg_attr branch, including branches inactive in this compilation.
+// A source edit must also be safe in inactive cfg_attr branches.
 pub(crate) fn inert_meta(meta: ast::Meta) -> bool {
     if let ast::Meta::CfgAttrMeta(meta) = meta {
         return meta.metas().all(inert_meta);
@@ -78,7 +77,7 @@ pub(crate) fn inert_meta(meta: ast::Meta) -> bool {
                 | "test"
                 | "ignore"
                 | "should_panic"
-                // serde_with: only annotates Option fields and re-emits the item unchanged.
+                // serde_with adds field attributes without rewriting their types.
                 | "skip_serializing_none"
         )
     })

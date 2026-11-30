@@ -60,7 +60,8 @@ pub(crate) struct Collector {
 
 impl Collector {
     pub(crate) fn check_item(&mut self, cx: &LateContext<'_>, workspace: &mut Workspace, item: &hir::Item<'_>) {
-        if let Some((span, helpers)) = derives::derive(cx, item) {
+        // A generated impl belongs to the same module as the deriving item.
+        if let Some((span, helpers)) = derives::call_site_and_helpers(cx, item) {
             self.derives.record(cx, workspace, span, item.hir_id(), helpers);
         }
     }
@@ -76,9 +77,7 @@ impl Collector {
             return;
         }
 
-        // Imports, including nested use trees owned by the use item, are not use sites;
-        // they become unused once their uses are rewritten. Each namespace an import
-        // binds is visited separately.
+        // rustc visits each namespace bound by an import separately, including nested use trees.
         if matches!(cx.tcx.hir_owner_node(id.owner), hir::OwnerNode::Item(item) if matches!(item.kind, hir::ItemKind::Use(..)))
         {
             if let Some((last, prefix)) = path.segments.split_last() {
@@ -164,7 +163,7 @@ impl Collector {
             return;
         };
 
-        let uses = self.uses.resolve(file);
+        let uses = self.uses.take_resolved(file);
         let accesses: Vec<_> = uses
             .into_iter()
             .filter_map(|(range, value)| {
@@ -183,7 +182,7 @@ impl Collector {
             return;
         }
 
-        let derives = self.derives.resolve(file);
+        let derives = self.derives.take_resolved(file);
         let mut import_segments = HashMap::<_, ImportSegment>::default();
         for fact in self.import_segments.take(file) {
             let segment = import_segments.entry(fact.range).or_default();

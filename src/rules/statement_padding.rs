@@ -23,8 +23,6 @@ pub(super) fn analyze(source: &Source, report: impl FnMut(Issue)) {
     analyze_syntax(source.parsed.syntax(), &source.text, report);
 }
 
-// Only layout is changed: trailing comments stay with the current element,
-// while leading comments and attributes stay with the next one.
 fn analyze_syntax(root: &SyntaxNode, source: &str, mut report: impl FnMut(Issue)) {
     for scope in root.descendants().filter(|node| {
         matches!(

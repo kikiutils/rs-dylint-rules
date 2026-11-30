@@ -49,7 +49,7 @@ impl Source {
                 if file.normalized_pos.is_empty() {
                     (loaded.as_str() == disk).then(|| Arc::clone(loaded))
                 } else {
-                    // Spans use the original offsets, including bytes removed by rustc.
+                    // rustc keeps normalized text but hashes the original bytes.
                     file.src_hash.matches(&disk).then(|| Arc::new(disk))
                 }
             })
@@ -77,7 +77,7 @@ impl Source {
 }
 
 pub(crate) fn parse(text: &str, edition: Edition) -> anyhow::Result<SourceFile> {
-    // Preserve original byte offsets, including BOM and CRLF, for rustc spans.
+    // Three ASCII spaces let the parser skip the UTF-8 BOM without shifting byte ranges.
     let padded;
     let input = if let Some(rest) = text.strip_prefix('\u{feff}') {
         padded = format!("   {rest}");

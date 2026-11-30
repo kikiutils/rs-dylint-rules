@@ -27,9 +27,8 @@ use self::families::{
 pub(super) struct Api {
     module: &'static str,
     name: Symbol,
-    // The required suffix of the module path. `None` rejects every spelling.
-    tail: Option<&'static str>,
-    pub(super) root_available: bool,
+    accepted_module_suffix: Option<&'static str>,
+    pub(super) can_suggest_root: bool,
 }
 
 impl Api {
@@ -42,9 +41,9 @@ impl Api {
     }
 
     pub(super) fn accepts(&self, mut from_end: impl Iterator<Item = Symbol>) -> bool {
-        self.tail.is_some_and(|tail| {
+        self.accepted_module_suffix.is_some_and(|suffix| {
             from_end.next() == Some(self.name)
-                && tail
+                && suffix
                     .rsplit("::")
                     .all(|part| from_end.next().is_some_and(|symbol| symbol.as_str() == part))
         })
@@ -53,10 +52,10 @@ impl Api {
     pub(super) fn message(&self) -> String {
         let module = self.module;
         let name = self.name.as_str();
-        match self.tail {
+        match self.accepted_module_suffix {
             None => format!("use `{module}::{name}` instead of the standard `Result`"),
-            Some(tail) if tail == module => format!("write this API as `{module}::{name}`"),
-            Some(tail) => format!("write this API as `{tail}::{name}` or `{module}::{name}`"),
+            Some(suffix) if suffix == module => format!("write this API as `{module}::{name}`"),
+            Some(suffix) => format!("write this API as `{suffix}::{name}` or `{module}::{name}`"),
         }
     }
 }
@@ -76,14 +75,13 @@ impl Catalog {
         let mut catalog = Self::default();
         for &krate in cx.tcx.crates(()) {
             let name = cx.tcx.crate_name(krate);
-            // Fixes can be used after declaring a missing dependency directly.
-            // std must already be a direct dependency.
-            let root_available =
+            // Users can add a missing dependency, but a fix must respect a crate's choice of no_std.
+            let can_suggest_root =
                 name != sym::std || matches!(cx.tcx.extern_crate(krate), Some(entry) if entry.is_direct());
 
             let name = name.as_str();
             for family in FAMILIES.iter().filter(|family| family.krate() == name) {
-                catalog.family(cx, krate, family, root_available);
+                catalog.family(cx, krate, family, can_suggest_root);
             }
         }
 
@@ -103,14 +101,14 @@ impl Catalog {
         let api = Api {
             module: "anyhow",
             name: sym::Result,
-            tail: None,
-            root_available: true,
+            accepted_module_suffix: None,
+            can_suggest_root: true,
         };
 
         self.select(definition, api, 0);
     }
 
-    fn family(&mut self, cx: &LateContext<'_>, krate: CrateNum, family: &'static Family, root_available: bool) {
+    fn family(&mut self, cx: &LateContext<'_>, krate: CrateNum, family: &'static Family, can_suggest_root: bool) {
         let root = DefId {
             krate,
             index: CRATE_DEF_INDEX,
@@ -120,7 +118,7 @@ impl Catalog {
             return;
         };
 
-        let tail = Some(family.spelling());
+        let accepted_module_suffix = Some(family.spelling());
         for child in cx.tcx.module_children(module) {
             let Res::Def(kind, definition) = child.res else {
                 continue;
@@ -134,8 +132,8 @@ impl Catalog {
             let api = Api {
                 module: family.module,
                 name,
-                tail,
-                root_available,
+                accepted_module_suffix,
+                can_suggest_root,
             };
 
             self.select(definition, api, family.priority);
@@ -201,8 +199,8 @@ mod tests {
         Api {
             module,
             name: sym::forget,
-            tail: Some("mem"),
-            root_available: true,
+            accepted_module_suffix: Some("mem"),
+            can_suggest_root: true,
         }
     }
 

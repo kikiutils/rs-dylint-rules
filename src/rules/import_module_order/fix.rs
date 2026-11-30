@@ -23,8 +23,6 @@ pub(super) fn reorder(scope: &SyntaxNode, source: &str, entries: &[Entry]) -> Op
     let last = entries.last()?;
     let range = TextRange::new(first.node.text_range().start(), last.node.text_range().end());
 
-    // Each node in the region must be a collected declaration. Comments and
-    // attributes can only move when they belong to the declaration.
     let mut declarations = entries.iter();
     if scope
         .children_with_tokens()
@@ -96,8 +94,7 @@ fn is_barrier(element: SyntaxElement) -> bool {
     }
 }
 
-// Keep activation and lint scope attached to the declaration. Attributes such
-// as macro_use or unknown macros can affect later items, so they remain barriers.
+// macro_use and unknown attribute macros can affect later items.
 fn movable_meta(meta: ast::Meta) -> bool {
     if let ast::Meta::CfgAttrMeta(cfg) = meta {
         return cfg.metas().all(movable_meta);
@@ -111,7 +108,7 @@ fn movable_meta(meta: ast::Meta) -> bool {
     })
 }
 
-// Leading comments and attributes belong to the item node but stay outside the moved declaration.
+// The parser can attach ordinary leading comments to an import even when they describe its neighbour.
 fn use_declaration_range(import: &ast::Use) -> Option<TextRange> {
     let start = match import.visibility() {
         Some(visibility) => visibility.syntax().text_range().start(),

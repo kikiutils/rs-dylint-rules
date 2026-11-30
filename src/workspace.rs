@@ -37,9 +37,8 @@ impl ModuleFile {
         self.modules.contains_key(&module)
     }
 
-    // Distinct inline modules can be fixed independently. Equal source ranges
-    // in different modules refer to the same physical source.
-    pub(crate) fn can_fix(&self) -> bool {
+    // Different modules at the same range can resolve the same source text differently.
+    pub(crate) fn allows_semantic_fixes(&self) -> bool {
         if self.modules.len() < 2 {
             return true;
         }
@@ -103,7 +102,7 @@ impl Workspace {
         ))
     }
 
-    pub(crate) fn module(&mut self, cx: &LateContext<'_>, span: Span, module: LocalModId) {
+    pub(crate) fn record_module(&mut self, cx: &LateContext<'_>, span: Span, module: LocalModId) {
         if let Some((id, range)) = self.locate(cx, span) {
             self.files[id].modules.insert(module, range);
         }

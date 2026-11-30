@@ -8,10 +8,11 @@ use rustc_span::{
     },
 };
 
-// Derive expansions surface as impls whose expansion data names the derive and
-// its call site, which is the derive path inside the original attribute. Derives
-// on macro-generated items have a generated call site and are skipped.
-pub(super) fn derive(cx: &LateContext<'_>, item: &hir::Item<'_>) -> Option<(Span, &'static [&'static str])> {
+// The generated impl's expansion points back to the derive path inside the source attribute.
+pub(super) fn call_site_and_helpers(
+    cx: &LateContext<'_>,
+    item: &hir::Item<'_>,
+) -> Option<(Span, &'static [&'static str])> {
     if !matches!(item.kind, hir::ItemKind::Impl(_)) {
         return None;
     }
@@ -32,7 +33,6 @@ pub(super) fn derive(cx: &LateContext<'_>, item: &hir::Item<'_>) -> Option<(Span
         )?
     };
 
-    // The generated impl sits in the module of the deriving item.
     Some((expansion.call_site, helpers))
 }
 

@@ -27,8 +27,7 @@ fn origin(resolution: Res) -> Option<Group> {
         .map(|id| if id.is_local() { Group::Local } else { Group::External })
 }
 
-// Imports record their group, or None when it is unknown; modules are recorded
-// only to mark their source range as active.
+// Module entries mark active ranges even though only imports need a resolved group.
 #[derive(Default)]
 pub(crate) struct Collector {
     facts: Facts<Option<Group>>,
@@ -78,7 +77,7 @@ impl Collector {
 
     pub(crate) fn analyze(&mut self, file: &ModuleFile, source: &Source, report: impl FnMut(Issue)) {
         let root = source.parsed.syntax();
-        let resolved = self.facts.resolve(file);
+        let resolved = self.facts.take_resolved(file);
         if resolved.is_empty() {
             return;
         }

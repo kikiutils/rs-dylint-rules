@@ -31,7 +31,7 @@ rustc_lint_defs::impl_lint_pass!(KikiRules => [KIKI_QUALIFIED_APIS, KIKI_IMPORT_
 
 impl<'tcx> LateLintPass<'tcx> for KikiRules {
     fn check_mod(&mut self, cx: &LateContext<'tcx>, module: &'tcx hir::Mod<'tcx>, id: LocalModId) {
-        self.workspace.module(cx, module.spans.inner_span, id);
+        self.workspace.record_module(cx, module.spans.inner_span, id);
     }
 
     fn check_item(&mut self, cx: &LateContext<'tcx>, item: &'tcx hir::Item<'tcx>) {
@@ -60,7 +60,7 @@ impl<'tcx> LateLintPass<'tcx> for KikiRules {
                 continue;
             };
 
-            let can_fix = file.can_fix();
+            let can_fix = file.allows_semantic_fixes();
             if let Some(collector) = &mut qualified_apis {
                 collector.analyze(file, &source, |issue| {
                     issue.emit(cx, &source, KIKI_QUALIFIED_APIS, "write the full API path", can_fix);

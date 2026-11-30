@@ -63,7 +63,6 @@ fn derive_has_helper(
     .unwrap_or(false)
 }
 
-// Fold ranges in `derive(...)`, or return None when the attribute is not a plain derive list.
 fn fold_derive_paths<T>(meta: &ast::Meta, mut result: T, mut fold: impl FnMut(T, TextRange) -> T) -> Option<T> {
     let ast::Meta::TokenTreeMeta(meta) = meta else {
         return None;
