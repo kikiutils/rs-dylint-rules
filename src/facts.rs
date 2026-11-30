@@ -46,18 +46,14 @@ impl<T> Facts<T> {
     // One value per range, or None when facts recorded at the same range disagree.
     pub(crate) fn resolve(&mut self, file: &ModuleFile) -> HashMap<TextRange, Option<T>>
     where
-        T: Copy + PartialEq,
+        T: Copy + Eq,
     {
         let mut values = HashMap::default();
         for fact in self.take(file) {
-            values
-                .entry(fact.range)
-                .and_modify(|value: &mut Option<T>| {
-                    if *value != Some(fact.value) {
-                        *value = None;
-                    }
-                })
-                .or_insert(Some(fact.value));
+            let value = values.entry(fact.range).or_insert(Some(fact.value));
+            if *value != Some(fact.value) {
+                *value = None;
+            }
         }
 
         values
@@ -66,8 +62,8 @@ impl<T> Facts<T> {
     pub(crate) fn take(&mut self, file: &ModuleFile) -> impl Iterator<Item = Fact<T>> {
         self.files
             .remove(&file.id)
+            .unwrap_or_default()
             .into_iter()
-            .flatten()
             .filter(move |fact| file.contains(fact.module))
     }
 }

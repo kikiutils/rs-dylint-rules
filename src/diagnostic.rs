@@ -24,24 +24,14 @@ pub(crate) struct Issue {
     pub(crate) fix: Option<Edit>,
 }
 
-#[derive(Debug, Default, PartialEq, Eq)]
-pub(crate) struct RuleOutput {
-    pub(crate) issues: Vec<Issue>,
-}
-
-impl RuleOutput {
-    pub(crate) fn report(
-        &mut self,
-        range: TextRange,
-        message: impl Into<Cow<'static, str>>,
-        fix: Option<Edit>,
-    ) -> &mut Issue {
-        self.issues.push_mut(Issue {
+impl Issue {
+    pub(crate) fn new(range: TextRange, message: impl Into<Cow<'static, str>>, fix: Option<Edit>) -> Self {
+        Self {
             range,
             message: message.into(),
             labels: Vec::new(),
             fix,
-        })
+        }
     }
 
     pub(crate) fn emit(
@@ -52,28 +42,26 @@ impl RuleOutput {
         help: &'static str,
         can_fix: bool,
     ) {
-        for issue in self.issues {
-            cx.tcx.emit_node_span_lint(
-                lint,
-                CRATE_HIR_ID,
-                source.span(issue.range),
-                DiagDecorator(|diag| {
-                    for range in issue.labels {
-                        diag.span_label(source.span(range), issue.message.clone());
-                    }
+        cx.tcx.emit_node_span_lint(
+            lint,
+            CRATE_HIR_ID,
+            source.span(self.range),
+            DiagDecorator(|diag| {
+                for range in self.labels {
+                    diag.span_label(source.span(range), self.message.clone());
+                }
 
-                    diag.primary_message(issue.message);
+                diag.primary_message(self.message);
 
-                    if let Some(edit) = issue.fix.filter(|_| can_fix) {
-                        diag.span_suggestion_verbose(
-                            source.span(edit.range),
-                            help,
-                            edit.replacement,
-                            Applicability::MachineApplicable,
-                        );
-                    }
-                }),
-            );
-        }
+                if let Some(edit) = self.fix.filter(|_| can_fix) {
+                    diag.span_suggestion_verbose(
+                        source.span(edit.range),
+                        help,
+                        edit.replacement,
+                        Applicability::MachineApplicable,
+                    );
+                }
+            }),
+        );
     }
 }

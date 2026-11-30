@@ -11,7 +11,7 @@ use ra_ap_syntax::{
 use crate::{
     diagnostic::{
         Edit,
-        RuleOutput,
+        Issue,
     },
     source::Source,
 };
@@ -19,15 +19,13 @@ use crate::{
 rustc_lint_defs::declare_lint! { pub KIKI_STATEMENT_PADDING, Warn, "separate multi-line statements and adjacent items with blank lines" }
 
 // Purely syntactic: the whole module source, including cfg-disabled code.
-pub(super) fn analyze(source: &Source) -> RuleOutput {
-    analyze_syntax(source.parsed.syntax(), &source.text)
+pub(super) fn analyze(source: &Source, report: impl FnMut(Issue)) {
+    analyze_syntax(source.parsed.syntax(), &source.text, report);
 }
 
 // Only layout is changed: trailing comments stay with the current element,
 // while leading comments and attributes stay with the next one.
-fn analyze_syntax(root: &SyntaxNode, source: &str) -> RuleOutput {
-    let mut output = RuleOutput::default();
-
+fn analyze_syntax(root: &SyntaxNode, source: &str, mut report: impl FnMut(Issue)) {
     for scope in root.descendants().filter(|node| {
         matches!(
             node.kind(),
@@ -38,43 +36,40 @@ fn analyze_syntax(root: &SyntaxNode, source: &str) -> RuleOutput {
                 | SyntaxKind::STMT_LIST
         )
     }) {
-        let mut children = scope.children();
-        let Some(mut current) = children.next() else {
-            continue;
-        };
+        let mut previous = None;
 
-        for next in children {
-            check_pair(source, &current, &next, &mut output);
-            current = next;
+        for current in scope.children() {
+            let current = is_padding_element(&current).then_some(current);
+            if let (Some(previous), Some(current)) = (&previous, &current)
+                && let Some(issue) = check_pair(source, previous, current)
+            {
+                report(issue);
+            }
+
+            previous = current;
         }
     }
-
-    output
 }
 
-fn check_pair(source: &str, current: &SyntaxNode, next: &SyntaxNode, output: &mut RuleOutput) {
-    if !is_element(current)
-        || !is_element(next)
-        || is_use_or_mod_declaration(current)
-        || is_use_or_mod_declaration(next)
-    {
-        return;
-    }
-
+fn check_pair(source: &str, current: &SyntaxNode, next: &SyntaxNode) -> Option<Issue> {
     let item = ast::Item::can_cast(current.kind());
     let needs_multiline = !item || (is_const_static_or_type_alias(current) && is_const_static_or_type_alias(next));
     if needs_multiline && !is_multiline(source, current) {
-        return;
+        return None;
     }
 
     // Splitting a line is a layout decision, so same-line neighbours are only diagnosed.
-    let offset = if let Some((whitespace, newline)) = padding_whitespace(current) {
+    let fix = if let Some((whitespace, newline)) = padding_whitespace(current) {
         let text = whitespace.text();
         if text[newline + 1..].contains('\n') {
-            return;
+            return None;
         }
 
-        Some(whitespace.text_range().start() + TextSize::of(&text[..=newline]))
+        let offset = whitespace.text_range().start() + TextSize::of(&text[..=newline]);
+        Some(Edit {
+            range: TextRange::empty(offset),
+            replacement: "\n".into(),
+        })
     } else {
         None
     };
@@ -86,26 +81,20 @@ fn check_pair(source: &str, current: &SyntaxNode, next: &SyntaxNode, output: &mu
         .find(|element| !matches!(element.kind(), SyntaxKind::WHITESPACE | SyntaxKind::COMMENT))
         .map_or(current.text_range().start(), |element| element.text_range().start());
 
-    let message = if item {
-        "expected a blank line after this item"
-    } else {
-        "expected a blank line after this multi-line statement"
+    let message = match (item, fix.is_some()) {
+        (true, true) => "expected a blank line after this item",
+        (false, true) => "expected a blank line after this multi-line statement",
+        (true, false) => "expected a blank line after this item; the next element starts on the same line",
+        (false, false) => {
+            "expected a blank line after this multi-line statement; the next element starts on the same line"
+        },
     };
 
-    let message = if offset.is_some() {
-        std::borrow::Cow::Borrowed(message)
-    } else {
-        format!("{message}; the next element starts on the same line").into()
-    };
-
-    output.report(
+    Some(Issue::new(
         TextRange::new(start, current.text_range().end()),
         message,
-        offset.map(|offset| Edit {
-            range: TextRange::empty(offset),
-            replacement: "\n".into(),
-        }),
-    );
+        fix,
+    ))
 }
 
 // Walk tokens rather than node ranges: the parser may attach a trailing comment
@@ -146,15 +135,11 @@ fn is_multiline(source: &str, node: &SyntaxNode) -> bool {
     source[TextRange::new(start, node.text_range().end())].contains('\n')
 }
 
-fn is_element(node: &SyntaxNode) -> bool {
-    !matches!(node.kind(), SyntaxKind::ATTR | SyntaxKind::DOC_COMMENT)
-}
-
-fn is_use_or_mod_declaration(node: &SyntaxNode) -> bool {
+fn is_padding_element(node: &SyntaxNode) -> bool {
     match node.kind() {
-        SyntaxKind::USE | SyntaxKind::EXTERN_CRATE => true,
-        SyntaxKind::MODULE => ast::Module::cast(node.clone()).is_some_and(|module| module.item_list().is_none()),
-        _ => false,
+        SyntaxKind::ATTR | SyntaxKind::DOC_COMMENT | SyntaxKind::USE | SyntaxKind::EXTERN_CRATE => false,
+        SyntaxKind::MODULE => node.children().any(|child| child.kind() == SyntaxKind::ITEM_LIST),
+        _ => true,
     }
 }
 
@@ -176,22 +161,22 @@ mod tests {
         diagnostic::{
             Edit,
             Issue,
-            RuleOutput,
         },
         test_support::{
             apply,
+            collect,
             parse,
         },
     };
 
-    fn check(source: &str) -> RuleOutput {
+    fn check(source: &str) -> Vec<Issue> {
         let root = parse(source);
-        super::analyze_syntax(&root, source)
+        collect(|report| super::analyze_syntax(&root, source, report))
     }
 
     fn assert_fixed(source: &str, expected: &str) {
         assert_eq!(apply(source, &check(source)), expected, "{source}");
-        assert_eq!(check(expected), RuleOutput::default(), "{expected}");
+        assert!(check(expected).is_empty(), "{expected}");
     }
 
     #[test]
@@ -286,17 +271,15 @@ mod tests {
 
             assert_eq!(
                 check(source),
-                RuleOutput {
-                    issues: vec![Issue {
-                        range: TextRange::at(start.into(), 11.into()),
-                        message: message.into(),
-                        labels: vec![],
-                        fix: offset.map(|offset| Edit {
-                            range: TextRange::empty(TextSize::from(offset)),
-                            replacement: "\n".into(),
-                        }),
-                    }],
-                },
+                [Issue {
+                    range: TextRange::at(start.into(), 11.into()),
+                    message: message.into(),
+                    labels: vec![],
+                    fix: offset.map(|offset| Edit {
+                        range: TextRange::empty(TextSize::from(offset)),
+                        replacement: "\n".into(),
+                    }),
+                }],
                 "{source}"
             );
         }
@@ -344,7 +327,7 @@ pub(crate) const PACKAGE_MANAGER_EXECUTION: [(&str, &str); 3] = [
                 "fn run() {\n    /// About the call.\n    work();\n    finish();\n}\n",
             ] {
                 let source = source.replace('\n', newline);
-                assert_eq!(check(&source), RuleOutput::default(), "{source}");
+                assert!(check(&source).is_empty(), "{source}");
             }
         }
     }

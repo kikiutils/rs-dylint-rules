@@ -5,7 +5,7 @@ use ra_ap_syntax::{
     ast,
 };
 
-use crate::diagnostic::RuleOutput;
+use crate::diagnostic::Issue;
 
 pub(crate) fn parse(source: &str) -> SyntaxNode {
     match crate::source::parse(source, Edition::Edition2024) {
@@ -25,8 +25,14 @@ pub(crate) fn name_ref(source: &str, name: &str) -> SyntaxNode {
         .clone()
 }
 
-pub(crate) fn apply(source: &str, output: &RuleOutput) -> String {
-    let mut edits: Vec<_> = output.issues.iter().filter_map(|issue| issue.fix.as_ref()).collect();
+pub(crate) fn collect(analyze: impl FnOnce(&mut dyn FnMut(Issue))) -> Vec<Issue> {
+    let mut issues = Vec::new();
+    analyze(&mut |issue| issues.push(issue));
+    issues
+}
+
+pub(crate) fn apply(source: &str, issues: &[Issue]) -> String {
+    let mut edits: Vec<_> = issues.iter().filter_map(|issue| issue.fix.as_ref()).collect();
 
     edits.sort_by_key(|edit| std::cmp::Reverse(edit.range.start()));
     let mut fixed = source.to_owned();

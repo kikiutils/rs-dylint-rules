@@ -1,7 +1,7 @@
 use ra_ap_syntax::{
     AstNode,
-    SyntaxKind,
     SyntaxNode,
+    WalkEvent,
     ast::{
         self,
         HasAttrs,
@@ -10,7 +10,7 @@ use ra_ap_syntax::{
 
 use super::fix::reorder;
 use crate::{
-    diagnostic::RuleOutput,
+    diagnostic::Issue,
     syntax,
 };
 
@@ -29,62 +29,65 @@ pub(super) struct Entry {
 
 pub(super) fn analyze(
     root: &SyntaxNode,
-    resolve: &impl Fn(&ast::Path) -> Option<Group>,
+    source: &str,
+    resolve: &impl Fn(&ast::PathSegment) -> Option<Group>,
     is_active: &impl Fn(&SyntaxNode) -> bool,
-) -> RuleOutput {
-    let mut output = RuleOutput::default();
-
-    for scope in root.descendants().filter(syntax::is_scope) {
-        if is_active(&scope) {
-            check_scope(&scope, resolve, is_active, &mut output);
+    mut report: impl FnMut(Issue),
+) {
+    let mut protected = syntax::protected_by_attributes(|meta, _| syntax::inert_meta(meta));
+    let mut walk = root.preorder();
+    while let Some(event) = walk.next() {
+        if let WalkEvent::Enter(node) = event {
+            // The collector marks every ancestor of an active declaration.
+            if !is_active(&node) {
+                walk.skip_subtree();
+            } else if syntax::is_scope(&node) {
+                check_scope(&node, source, resolve, is_active, &mut protected, &mut report);
+            }
         }
     }
-
-    output
 }
 
 fn check_scope(
     scope: &SyntaxNode,
-    resolve: &impl Fn(&ast::Path) -> Option<Group>,
+    source: &str,
+    resolve: &impl Fn(&ast::PathSegment) -> Option<Group>,
     is_active: &impl Fn(&SyntaxNode) -> bool,
-    output: &mut RuleOutput,
+    protected: &mut impl FnMut(&SyntaxNode) -> bool,
+    report: &mut impl FnMut(Issue),
 ) {
     let mut entries = Vec::new();
     // An import that cannot be classified may hide an ordering barrier, even when it is
     // inactive in this compilation, so the scope is diagnosed without a fix.
     let mut uncertain = false;
 
-    for node in scope.children() {
-        if !matches!(node.kind(), SyntaxKind::USE | SyntaxKind::MODULE) {
-            continue;
-        }
+    for item in scope.children().filter_map(ast::Item::cast) {
+        let node = item.syntax();
+        let group = match &item {
+            ast::Item::Use(import) => {
+                let Some(tree) = import.use_tree() else { continue };
 
-        let active = is_active(&node);
+                match classify(&tree, resolve) {
+                    Ok(group) => group,
+                    Err(message) => {
+                        uncertain = true;
+                        if is_active(node) {
+                            report(Issue::new(node.text_range(), message, None));
+                        }
 
-        if let Some(import) = ast::Use::cast(node.clone()) {
-            let Some(tree) = import.use_tree() else {
-                continue;
-            };
+                        continue;
+                    },
+                }
+            },
+            ast::Item::Module(module) if module.semicolon_token().is_some() && !is_test_module(module) => Group::Module,
+            _ => continue,
+        };
 
-            match classify(&tree, resolve) {
-                Ok(group) => entries.push(Entry { node, group, active }),
-                Err(message) => {
-                    uncertain = true;
-
-                    if active {
-                        output.report(node.text_range(), message, None);
-                    }
-                },
-            }
-        } else if ast::Module::cast(node.clone())
-            .is_some_and(|module| module.semicolon_token().is_some() && !is_test_module(&module))
-        {
-            entries.push(Entry {
-                node,
-                group: Group::Module,
-                active,
-            });
-        }
+        entries.push(Entry {
+            node: node.clone(),
+            group,
+            active: is_active(node),
+        });
     }
 
     let message = "expected external imports, then external mod declarations, then local imports";
@@ -97,14 +100,21 @@ fn check_scope(
 
     let Some(first) = violations.next() else { return };
 
-    let fix = if uncertain { None } else { reorder(scope, &entries) };
-    let issue = output.report(first, message, fix);
-    if issue.fix.is_some() {
-        issue.labels.extend(violations);
+    let fix = if uncertain || protected(scope) {
+        None
     } else {
-        for range in violations {
-            output.report(range, message, None);
-        }
+        reorder(scope, source, &entries)
+    };
+
+    let mut issue = Issue::new(first, message, fix);
+    if issue.fix.is_some() {
+        issue.labels.extend(violations.by_ref());
+    }
+
+    report(issue);
+
+    for range in violations {
+        report(Issue::new(range, message, None));
     }
 }
 
@@ -139,19 +149,17 @@ const MIXED: &str = "external and local imports must not be mixed in the same us
 
 fn classify(
     tree: &ast::UseTree,
-    resolve: &impl Fn(&ast::Path) -> Option<Group>,
+    resolve: &impl Fn(&ast::PathSegment) -> Option<Group>,
 ) -> anyhow::Result<Group, &'static str> {
     if let Some(path) = tree.path() {
         let path = path.first_qualifier_or_self();
         let segment = path.segment().ok_or(UNRESOLVED)?;
-        let group = match segment.kind() {
+        return match segment.kind() {
             Some(ast::PathSegmentKind::CrateKw | ast::PathSegmentKind::SelfKw | ast::PathSegmentKind::SuperKw) => {
-                Some(Group::Local)
+                Ok(Group::Local)
             },
-            _ => resolve(&path),
+            _ => resolve(&segment).ok_or(UNRESOLVED),
         };
-
-        return group.ok_or(UNRESOLVED);
     }
 
     let list = tree.use_tree_list().ok_or(UNRESOLVED)?;
@@ -171,38 +179,48 @@ fn classify(
 mod tests {
     use ra_ap_syntax::{
         AstNode,
+        SyntaxNode,
         ast,
     };
 
     use super::Group;
     use crate::{
-        diagnostic::RuleOutput,
+        diagnostic::Issue,
         test_support::{
             apply,
+            collect,
             parse,
         },
     };
 
-    fn check(source: &str) -> RuleOutput {
+    fn check(source: &str) -> Vec<Issue> {
+        check_active(source, |_| true)
+    }
+
+    fn check_active(source: &str, is_active: impl Fn(&SyntaxNode) -> bool) -> Vec<Issue> {
         let root = parse(source);
-        super::analyze(
-            &root,
-            &|path: &ast::Path| {
-                matches!(path.syntax().text().to_string().as_str(), "std" | "core" | "anyhow")
-                    .then_some(Group::External)
-            },
-            &|_| true,
-        )
+        collect(|report| {
+            super::analyze(
+                &root,
+                source,
+                &|segment: &ast::PathSegment| {
+                    let text = segment.syntax().text();
+                    (text == "std" || text == "core" || text == "anyhow").then_some(Group::External)
+                },
+                &is_active,
+                report,
+            );
+        })
     }
 
     #[test]
     fn orders_groups_without_changing_import_tokens() {
         let source = "use crate::{A as Alias, nested::*};\nmod child;\nuse std::{io, fmt};\n";
-        let output = check(source);
-        assert_eq!(output.issues.len(), 1);
-        assert_eq!(output.issues[0].labels.len(), 1);
+        let issues = check(source);
+        assert_eq!(issues.len(), 1);
+        assert_eq!(issues[0].labels.len(), 1);
         assert_eq!(
-            apply(source, &output),
+            apply(source, &issues),
             "use std::{io, fmt};\n\nmod child;\n\nuse crate::{A as Alias, nested::*};\n"
         );
     }
@@ -217,6 +235,10 @@ mod tests {
             (
                 "use crate::{nested::{A as Alias, /* nested */ *}};\nuse std::{\n    // about fmt\n    fmt,\n};\n",
                 "use std::{\n    // about fmt\n    fmt,\n};\n\nuse crate::{nested::{A as Alias, /* nested */ *}};\n",
+            ),
+            (
+                "\u{feff}use crate::{\r\n    /* 模組 */ A,\r\n};\r\nuse std::io;\r\n",
+                "\u{feff}use std::io;\n\nuse crate::{\r\n    /* 模組 */ A,\r\n};\r\n",
             ),
             (
                 "use /* local */ crate::A;\nuse /* external */ std::fmt;\n",
@@ -260,7 +282,7 @@ mod tests {
             ),
         ] {
             assert_eq!(apply(source, &check(source)), expected, "{source}");
-            assert_eq!(check(expected), RuleOutput::default(), "{expected}");
+            assert!(check(expected).is_empty(), "{expected}");
         }
     }
 
@@ -275,7 +297,7 @@ mod tests {
             ("feature = \"test\"", false),
         ] {
             let source = format!("use crate::A;\n#[cfg({predicate})] mod tests;\n");
-            assert_eq!(check(&source).issues.is_empty(), excluded, "{source}");
+            assert_eq!(check(&source).is_empty(), excluded, "{source}");
         }
     }
 
@@ -298,57 +320,46 @@ mod tests {
             "#[token_sensitive] fn run() { use crate::A; use std::fmt; }\n",
             "use crate::A;\n#[macro_use] mod child;\nuse std::io;\n",
         ] {
-            let output = check(source);
-            assert!(!output.issues.is_empty(), "{source}");
-            assert!(output.issues.iter().all(|issue| issue.fix.is_none()), "{source}");
-            assert_eq!(apply(source, &output), source);
+            let issues = check(source);
+            assert!(!issues.is_empty(), "{source}");
+            assert!(issues.iter().all(|issue| issue.fix.is_none()), "{source}");
+            assert_eq!(apply(source, &issues), source);
         }
     }
 
     #[test]
     fn mixed_or_unresolved_origins_are_diagnostic_only() {
         for source in ["use {std::io, crate::A};\n", "use unresolved::Value;\n"] {
-            let output = check(source);
-            assert_eq!(output.issues.len(), 1);
-            assert!(output.issues[0].fix.is_none());
+            let issues = check(source);
+            assert_eq!(issues.len(), 1);
+            assert!(issues[0].fix.is_none());
         }
     }
 
     #[test]
     fn inactive_unresolved_imports_block_fixes_without_a_diagnostic() {
         let source = "use crate::A;\nuse std::io;\n#[cfg(any())] use missing::Item;\n";
-        let root = parse(source);
-        let output = super::analyze(
-            &root,
-            &|path| (path.syntax().text() == "std").then_some(Group::External),
-            &|node| !node.text().to_string().starts_with("#[cfg(any())]"),
-        );
-
-        assert_eq!(output.issues.len(), 1);
-        assert_eq!(output.issues[0].labels.len(), 0);
-        assert!(output.issues[0].fix.is_none());
+        let issues = check_active(source, |node| !node.text().to_string().starts_with("#[cfg(any())]"));
+        assert_eq!(issues.len(), 1);
+        assert_eq!(issues[0].labels, []);
+        assert!(issues[0].fix.is_none());
     }
 
     #[test]
     fn macro_tokens_are_skipped() {
         assert_eq!(
             check("macro_rules! generated { () => { use crate::A; use std::fmt; } }"),
-            RuleOutput::default()
+            []
         );
     }
 
     #[test]
     fn cfg_and_lint_attributes_move_with_their_declarations() {
         let source = "use crate::A;\n#[cfg(unix)] mod linux;\n#[cfg(windows)] mod windows;\n#[allow(unused_imports)] use std::{/* inner */ io};\n";
-        let root = parse(source);
-        let output = super::analyze(
-            &root,
-            &|path| (path.syntax().text() == "std").then_some(Group::External),
-            &|node| !node.text().to_string().starts_with("#[cfg(windows)]"),
-        );
+        let issues = check_active(source, |node| !node.text().to_string().starts_with("#[cfg(windows)]"));
 
         assert_eq!(
-            apply(source, &output),
+            apply(source, &issues),
             "#[allow(unused_imports)] use std::{/* inner */ io};\n\n#[cfg(unix)] mod linux;\n#[cfg(windows)] mod windows;\n\nuse crate::A;\n"
         );
     }

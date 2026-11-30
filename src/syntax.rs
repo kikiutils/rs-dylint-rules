@@ -84,10 +84,30 @@ pub(crate) fn inert_meta(meta: ast::Meta) -> bool {
     })
 }
 
-pub(crate) fn protected(node: &SyntaxNode) -> bool {
-    node.ancestors().any(|node| {
-        node.children()
-            .filter_map(ast::Attr::cast)
-            .any(|attribute| !attribute.meta().is_some_and(inert_meta))
-    })
+// Both rules visit candidates in source order. Their common ancestors need
+// checking only once, and the cache stays bounded by nesting depth.
+pub(crate) fn protected_by_attributes(safe: impl Fn(ast::Meta, &ast::Attr) -> bool) -> impl FnMut(&SyntaxNode) -> bool {
+    let mut ancestors = Vec::new();
+    let mut checked = Vec::new();
+    move |site| {
+        ancestors.clear();
+        ancestors.extend(site.ancestors());
+        for (depth, node) in ancestors.iter().rev().enumerate() {
+            if checked.get(depth).is_none_or(|(previous, _)| previous != node) {
+                checked.truncate(depth);
+                let protected = node
+                    .children()
+                    .filter_map(ast::Attr::cast)
+                    .any(|attr| !attr.meta().is_some_and(|meta| safe(meta, &attr)));
+
+                checked.push((node.clone(), protected));
+            }
+
+            if checked[depth].1 {
+                return true;
+            }
+        }
+
+        false
+    }
 }

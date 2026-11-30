@@ -3,6 +3,7 @@ use rustc_lint::{
     LateContext,
     LateLintPass,
 };
+use rustc_lint_defs::LintId;
 use rustc_span::def_id::LocalModId;
 
 mod import_module_order;
@@ -43,29 +44,46 @@ impl<'tcx> LateLintPass<'tcx> for KikiRules {
     }
 
     fn check_crate_post(&mut self, cx: &LateContext<'tcx>) {
+        let skippable = cx.tcx.skippable_lints(());
+        // rustc can include allowed lints in its future-incompatibility test report.
+        let enabled =
+            |lint| cx.tcx.sess.opts.unstable_opts.future_incompat_test || !skippable.contains(&LintId::of(lint));
+
+        let mut qualified_apis = enabled(KIKI_QUALIFIED_APIS).then_some(std::mem::take(&mut self.qualified_apis));
+        let mut import_order =
+            enabled(KIKI_IMPORT_MODULE_ORDER).then_some(std::mem::take(&mut self.import_module_order));
+
+        let padding = enabled(KIKI_STATEMENT_PADDING);
+
         for (path, file) in self.workspace.module_files() {
             let Some(source) = Source::load(cx, path, file.anchor) else {
                 continue;
             };
 
             let can_fix = file.can_fix();
-            self.qualified_apis.analyze(file, &source).emit(
-                cx,
-                &source,
-                KIKI_QUALIFIED_APIS,
-                "write the full API path",
-                can_fix,
-            );
+            if let Some(collector) = &mut qualified_apis {
+                collector.analyze(file, &source, |issue| {
+                    issue.emit(cx, &source, KIKI_QUALIFIED_APIS, "write the full API path", can_fix);
+                });
+            }
 
-            self.import_module_order.analyze(file, &source).emit(
-                cx,
-                &source,
-                KIKI_IMPORT_MODULE_ORDER,
-                "reorder import/module sections",
-                can_fix,
-            );
+            if let Some(collector) = &mut import_order {
+                collector.analyze(file, &source, |issue| {
+                    issue.emit(
+                        cx,
+                        &source,
+                        KIKI_IMPORT_MODULE_ORDER,
+                        "reorder import/module sections",
+                        can_fix,
+                    );
+                });
+            }
 
-            statement_padding::analyze(&source).emit(cx, &source, KIKI_STATEMENT_PADDING, "add a blank line", true);
+            if padding {
+                statement_padding::analyze(&source, |issue| {
+                    issue.emit(cx, &source, KIKI_STATEMENT_PADDING, "add a blank line", true);
+                });
+            }
         }
     }
 }

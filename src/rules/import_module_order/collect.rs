@@ -12,7 +12,7 @@ use super::analysis::{
     Group,
 };
 use crate::{
-    diagnostic::RuleOutput,
+    diagnostic::Issue,
     facts::Facts,
     source::Source,
     workspace::{
@@ -76,11 +76,11 @@ impl Collector {
         }
     }
 
-    pub(crate) fn analyze(&mut self, file: &ModuleFile, source: &Source) -> RuleOutput {
+    pub(crate) fn analyze(&mut self, file: &ModuleFile, source: &Source, report: impl FnMut(Issue)) {
         let root = source.parsed.syntax();
         let resolved = self.facts.resolve(file);
         if resolved.is_empty() {
-            return RuleOutput::default();
+            return;
         }
 
         let mut active = HashSet::default();
@@ -95,11 +95,13 @@ impl Collector {
 
         analysis::analyze(
             root,
-            &|path| {
-                let range = path.segment()?.name_ref()?.syntax().text_range();
+            &source.text,
+            &|segment| {
+                let range = segment.name_ref()?.syntax().text_range();
                 resolved.get(&range).copied().flatten().flatten()
             },
             &|node| active.contains(node),
-        )
+            report,
+        );
     }
 }

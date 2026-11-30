@@ -12,38 +12,28 @@ use ra_ap_syntax::{
     },
 };
 
-use super::analysis::Entry;
-use crate::{
-    diagnostic::Edit,
-    syntax,
+use super::analysis::{
+    Entry,
+    Group,
 };
+use crate::diagnostic::Edit;
 
-pub(super) fn reorder(scope: &SyntaxNode, entries: &[Entry]) -> Option<Edit> {
-    if syntax::protected(scope) {
-        return None;
-    }
-
+pub(super) fn reorder(scope: &SyntaxNode, source: &str, entries: &[Entry]) -> Option<Edit> {
     let first = entries.first()?;
     let last = entries.last()?;
     let range = TextRange::new(first.node.text_range().start(), last.node.text_range().end());
 
-    // Never cross executable statements, inline modules, macros or other items.
-    if scope
-        .children()
-        .filter(|node| range.contains_range(node.text_range()))
-        .count()
-        != entries.len()
-    {
-        return None;
-    }
-
-    // Comments inside a use declaration and movable attributes keep their original
-    // text. Other comments and attributes remain ownership or ordering barriers.
+    // Each node in the region must be a collected declaration. Comments and
+    // attributes can only move when they belong to the declaration.
+    let mut declarations = entries.iter();
     if scope
         .children_with_tokens()
         .filter(|element| range.contains_range(element.text_range()))
         .any(|element| match element {
-            NodeOrToken::Node(node) => node.descendants_with_tokens().any(is_barrier),
+            NodeOrToken::Node(node) => {
+                declarations.next().is_none_or(|entry| entry.node != node)
+                    || node.descendants_with_tokens().any(is_barrier)
+            },
             token @ NodeOrToken::Token(_) => is_barrier(token),
         })
     {
@@ -51,30 +41,22 @@ pub(super) fn reorder(scope: &SyntaxNode, entries: &[Entry]) -> Option<Edit> {
     }
 
     // A comment immediately before/after the region may belong to its edge item.
-    for entry in [first, last] {
-        for direction in [Direction::Prev, Direction::Next] {
-            for next in entry.node.siblings_with_tokens(direction).skip(1) {
-                match next {
-                    NodeOrToken::Token(token) if token.kind() == SyntaxKind::WHITESPACE => {
-                        if token.text().matches('\n').count() > 1 {
-                            break;
-                        }
-                    },
-                    other => {
-                        if other.kind() == SyntaxKind::COMMENT {
-                            return None;
-                        }
-
-                        break;
-                    },
-                }
+    for (entry, direction) in [(first, Direction::Prev), (last, Direction::Next)] {
+        for sibling in entry.node.siblings_with_tokens(direction).skip(1) {
+            match sibling {
+                NodeOrToken::Token(token)
+                    if token.kind() == SyntaxKind::WHITESPACE && token.text().matches('\n').nth(1).is_none() => {},
+                other if other.kind() == SyntaxKind::COMMENT => return None,
+                _ => break,
             }
         }
     }
 
     // Indentation is not inferred; rustfmt lays out the moved declarations.
-    let mut ordered: Vec<_> = entries.iter().collect();
-    ordered.sort_by_key(|entry| entry.group);
+    let ordered = [Group::External, Group::Module, Group::Local]
+        .into_iter()
+        .flat_map(|group| entries.iter().filter(move |entry| entry.group == group));
+
     let mut replacement = String::with_capacity(range.len().into());
     let mut previous = None;
 
@@ -87,7 +69,7 @@ pub(super) fn reorder(scope: &SyntaxNode, entries: &[Entry]) -> Option<Edit> {
             }
         }
 
-        entry.node.text().for_each_chunk(|chunk| replacement.push_str(chunk));
+        replacement.push_str(&source[entry.node.text_range()]);
         previous = Some(entry.group);
     }
 
