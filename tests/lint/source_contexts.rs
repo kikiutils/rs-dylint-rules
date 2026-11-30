@@ -78,8 +78,9 @@ fn bom_offsets_point_at_the_original_tokens_and_fixes_preserve_the_prefix() -> a
 
 #[test]
 fn a_source_changed_by_a_macro_warns_once_without_failing_the_build() -> anyhow::Result<()> {
+    let source = "#[change::source]\npub fn first() {}\npub fn second() {}\n";
     let directory = support::fixture_with(
-        "#[change::source]\npub fn first() {}\npub fn second() {}\n",
+        source,
         &[
             (
                 "change/Cargo.toml",
@@ -91,7 +92,9 @@ fn a_source_changed_by_a_macro_warns_once_without_failing_the_build() -> anyhow:
 #[proc_macro_attribute]
 pub fn source(_: proc_macro::TokenStream, item: proc_macro::TokenStream) -> proc_macro::TokenStream {
     let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../src/lib.rs");
-    std::fs::write(file, "pub fn changed() {}\n").unwrap();
+    let source = std::fs::read_to_string(&file).unwrap();
+    let changed = if source.contains("\r\n") { source.replace("\r\n", "\n") } else { "pub fn changed() {}\n".into() };
+    std::fs::write(file, changed).unwrap();
     item
 }
 "#,
@@ -100,18 +103,21 @@ pub fn source(_: proc_macro::TokenStream, item: proc_macro::TokenStream) -> proc
     )?;
 
     support::dependency(&directory, "change={path=\"change\"}")?;
-    let output = support::run_lints(&directory, false, support::LINTS)?;
-    assert!(output.status.success(), "{output:?}");
-    let warnings = support::messages(&output)
-        .into_iter()
-        .filter(|message| {
-            message["message"]["level"] == "warning"
-                && message["message"]["message"]
-                    .as_str()
-                    .is_some_and(|text| text.contains("Source changed since rustc loaded"))
-        })
-        .count();
+    for newline in ["\n", "\r\n"] {
+        support::write(&directory, "src/lib.rs", &source.replace('\n', newline))?;
+        let output = support::run_lints(&directory, false, support::LINTS)?;
+        assert!(output.status.success(), "{output:?}");
+        let warnings = support::messages(&output)
+            .filter(|message| {
+                message["message"]["level"] == "warning"
+                    && message["message"]["message"]
+                        .as_str()
+                        .is_some_and(|text| text.contains("Source changed since rustc loaded"))
+            })
+            .count();
 
-    assert_eq!(warnings, 1, "{output:?}");
+        assert_eq!(warnings, 1, "{output:?}");
+    }
+
     Ok(())
 }

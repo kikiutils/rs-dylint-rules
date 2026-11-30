@@ -3,7 +3,6 @@ use std::sync::Arc;
 use anyhow::{
     Context,
     anyhow,
-    ensure,
 };
 use pathkit::{
     Path,
@@ -22,7 +21,7 @@ use rustc_span::Span;
 
 pub(crate) struct Source {
     pub(crate) parsed: SourceFile,
-    pub(crate) text: String,
+    pub(crate) text: Arc<String>,
     file: Arc<rustc_span::SourceFile>,
 }
 
@@ -38,22 +37,28 @@ impl Source {
     }
 
     fn read(cx: &LateContext<'_>, path: &Path, anchor: Span) -> anyhow::Result<Self> {
-        let text = path
+        let file = cx.sess().source_map().lookup_source_file(anchor.lo());
+        let disk = path
             .read_to_string_sync()
             .with_context(|| format!("Failed to read {path}"))?;
 
-        let file = cx.sess().source_map().lookup_source_file(anchor.lo());
-        ensure!(
-            file.src
-                .as_ref()
-                .is_some_and(|source| source.as_str() == normalized(&text)),
-            "Source changed since rustc loaded {path}"
-        );
+        let text = file
+            .src
+            .as_ref()
+            .and_then(|loaded| {
+                if file.normalized_pos.is_empty() {
+                    (loaded.as_str() == disk).then(|| Arc::clone(loaded))
+                } else {
+                    // Spans use the original offsets, including bytes removed by rustc.
+                    file.src_hash.matches(&disk).then(|| Arc::new(disk))
+                }
+            })
+            .with_context(|| format!("Source changed since rustc loaded {path}"))?;
 
         let edition = cx
             .sess()
             .edition()
-            .to_string()
+            .as_str()
             .parse()
             .map_err(|error| anyhow!("Unsupported Rust edition: {error}"))?;
 
@@ -71,10 +76,6 @@ impl Source {
     }
 }
 
-fn normalized(text: &str) -> String {
-    text.strip_prefix('\u{feff}').unwrap_or(text).replace("\r\n", "\n")
-}
-
 pub(crate) fn parse(text: &str, edition: Edition) -> anyhow::Result<SourceFile> {
     // Preserve original byte offsets, including BOM and CRLF, for rustc spans.
     let padded;
@@ -85,9 +86,9 @@ pub(crate) fn parse(text: &str, edition: Edition) -> anyhow::Result<SourceFile> 
         text
     };
 
-    let parsed = SourceFile::parse(input, edition);
-    ensure!(parsed.errors().is_empty(), "{:?}", parsed.errors());
-    Ok(parsed.tree())
+    SourceFile::parse(input, edition)
+        .ok()
+        .map_err(|errors| anyhow!("{errors:?}"))
 }
 
 #[cfg(test)]
@@ -112,9 +113,6 @@ mod tests {
 
                 assert_eq!(&text[keyword.text_range()], "fn");
             }
-
-            assert!(!super::normalized(&text).contains('\r'));
-            assert!(!super::normalized(&text).starts_with('\u{feff}'));
         }
 
         Ok(())
