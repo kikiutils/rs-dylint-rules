@@ -22,13 +22,7 @@ fn inline_module_diagnostics_match_when_rules_are_enabled_together() -> anyhow::
         assert!(single.status.success(), "{single:?}");
         let signature = |output: &process::Output| {
             support::diagnostics(output, lint)
-                .into_iter()
-                .map(|message| {
-                    (
-                        message["message"]["message"].clone(),
-                        message["message"]["spans"].clone(),
-                    )
-                })
+                .map(|mut message| (message["message"].take(), message["spans"].take()))
                 .collect::<Vec<_>>()
         };
 

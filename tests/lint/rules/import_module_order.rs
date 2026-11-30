@@ -13,7 +13,7 @@ fn relative_and_absolute_crate_imports_are_classified_and_fixed() -> anyhow::Res
         let output = support::run(&directory, false, "kiki_import_module_order")?;
         assert!(output.status.success(), "{output:?}");
         assert_eq!(
-            support::diagnostics(&output, "kiki_import_module_order").len(),
+            support::diagnostics(&output, "kiki_import_module_order").count(),
             1,
             "{output:?}"
         );
@@ -125,7 +125,7 @@ fn resolve(_: LocalValue, _: SecondValue, _: Sibling) -> Optional<Ordering> {
         assert!(output.status.success(), "{output:?}");
         if !fix {
             assert_eq!(
-                support::diagnostics(&output, "kiki_import_module_order").len(),
+                support::diagnostics(&output, "kiki_import_module_order").count(),
                 1,
                 "{output:?}"
             );

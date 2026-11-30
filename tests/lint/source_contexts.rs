@@ -53,9 +53,9 @@ fn bom_offsets_point_at_the_original_tokens_and_fixes_preserve_the_prefix() -> a
         let directory = support::fixture(&source)?;
         let output = support::run(&directory, false, "kiki_statement_padding")?;
         assert!(output.status.success(), "{output:?}");
-        let diagnostics = support::diagnostics(&output, "kiki_statement_padding");
+        let diagnostics: Vec<_> = support::diagnostics(&output, "kiki_statement_padding").collect();
         assert_eq!(diagnostics.len(), 1, "{output:?}");
-        let primary = diagnostics[0]["message"]["spans"]
+        let primary = diagnostics[0]["spans"]
             .as_array()
             .and_then(|spans| spans.iter().find(|span| span["is_primary"] == true));
 
@@ -84,17 +84,19 @@ fn a_source_changed_by_a_macro_warns_once_without_failing_the_build() -> anyhow:
         &[
             (
                 "change/Cargo.toml",
-                "[package]\nname=\"change\"\nversion=\"0.1.0\"\nedition=\"2024\"\n[lib]\nproc-macro=true\n",
+                "[package]\nname=\"change\"\nversion=\"0.1.0\"\nedition=\"2024\"\n[lib]\nproc-macro=true\n[dependencies]\npathkit=\"=4.0.2\"\n",
             ),
             (
                 "change/src/lib.rs",
                 r#"
+use pathkit::{path, sync_fs_ops::SyncFsOps};
+
 #[proc_macro_attribute]
 pub fn source(_: proc_macro::TokenStream, item: proc_macro::TokenStream) -> proc_macro::TokenStream {
-    let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../src/lib.rs");
-    let source = std::fs::read_to_string(&file).unwrap();
+    let file = path!(env!("CARGO_MANIFEST_DIR")) / "../src/lib.rs";
+    let source = file.read_to_string_sync().unwrap();
     let changed = if source.contains("\r\n") { source.replace("\r\n", "\n") } else { "pub fn changed() {}\n".into() };
-    std::fs::write(file, changed).unwrap();
+    file.write_sync(changed).unwrap();
     item
 }
 "#,
@@ -109,8 +111,8 @@ pub fn source(_: proc_macro::TokenStream, item: proc_macro::TokenStream) -> proc
         assert!(output.status.success(), "{output:?}");
         let warnings = support::messages(&output)
             .filter(|message| {
-                message["message"]["level"] == "warning"
-                    && message["message"]["message"]
+                message["level"] == "warning"
+                    && message["message"]
                         .as_str()
                         .is_some_and(|text| text.contains("Source changed since rustc loaded"))
             })

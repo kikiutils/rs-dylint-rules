@@ -1,6 +1,11 @@
-use std::process;
+use std::{
+    fmt::Write,
+    ops::Deref,
+    process,
+};
 
 use pathkit::{
+    Path,
     path,
     sync_fs_ops::SyncFsOps,
 };
@@ -15,18 +20,35 @@ pub(crate) const LINTS: &[&str] = &[
 // Pinned so fixture builds stay reproducible.
 pub(crate) const ANYHOW: &str = "anyhow=\"=1.0.104\"";
 
-pub(crate) fn fixture(source: &str) -> anyhow::Result<TempDir> {
+pub(crate) struct Fixture {
+    root: Path,
+    _temp: TempDir,
+}
+
+impl Deref for Fixture {
+    type Target = Path;
+
+    fn deref(&self) -> &Path {
+        &self.root
+    }
+}
+
+pub(crate) fn fixture(source: &str) -> anyhow::Result<Fixture> {
     fixture_with(source, &[])
 }
 
 // Creates a fixture crate with `src/lib.rs` plus extra files relative to the crate root.
-pub(crate) fn fixture_with(source: &str, files: &[(&str, &str)]) -> anyhow::Result<TempDir> {
-    let directory = tempfile::Builder::new().prefix("lint-fixture-").tempdir()?;
+pub(crate) fn fixture_with(source: &str, files: &[(&str, &str)]) -> anyhow::Result<Fixture> {
+    let temp = tempfile::Builder::new().prefix("lint-fixture-").tempdir()?;
+    let directory = Fixture {
+        root: path!(temp.path()),
+        _temp: temp,
+    };
+
     // Fixtures share one target dir, and Cargo keys fingerprints and artifacts by package name
     // rather than fixture path; a shared name lets another fixture's newer build make this
     // fixture's lint run look fresh.
     let name = directory
-        .path()
         .file_name()
         .unwrap_or_default()
         .to_string_lossy()
@@ -46,20 +68,20 @@ pub(crate) fn fixture_with(source: &str, files: &[(&str, &str)]) -> anyhow::Resu
     Ok(directory)
 }
 
-pub(crate) fn cargo(directory: &TempDir) -> process::Command {
+fn cargo(directory: &Path) -> process::Command {
     let mut command = process::Command::new("cargo");
     let target = path!(env!("CARGO_MANIFEST_DIR")) / "target" / "dylint-fixtures";
     // Fixtures live outside the repository; inherit its toolchain explicitly.
     command
-        .current_dir(directory.path())
+        .current_dir(directory)
         .env("RUSTUP_TOOLCHAIN", env!("RUSTUP_TOOLCHAIN"))
         // Reuse dependency artifacts without sharing the outer test build's lock.
-        .env("CARGO_TARGET_DIR", target.as_os_str());
+        .env("CARGO_TARGET_DIR", target);
 
     command
 }
 
-pub(crate) fn behavior(directory: &TempDir) -> anyhow::Result<()> {
+pub(crate) fn behavior(directory: &Path) -> anyhow::Result<()> {
     let output = cargo(directory)
         .args(["test", "--lib", "--message-format=short", "--quiet"])
         .output()?;
@@ -68,26 +90,29 @@ pub(crate) fn behavior(directory: &TempDir) -> anyhow::Result<()> {
     Ok(())
 }
 
-pub(crate) fn run(directory: &TempDir, fix: bool, lint: &str) -> anyhow::Result<process::Output> {
+pub(crate) fn run(directory: &Path, fix: bool, lint: &str) -> anyhow::Result<process::Output> {
     run_lints(directory, fix, &[lint])
 }
 
-pub(crate) fn run_lints(directory: &TempDir, fix: bool, lints: &[&str]) -> anyhow::Result<process::Output> {
+pub(crate) fn run_lints(directory: &Path, fix: bool, lints: &[&str]) -> anyhow::Result<process::Output> {
     run_with_args(directory, fix, lints, &["--lib"])
 }
 
 pub(crate) fn run_with_args(
-    directory: &TempDir,
+    directory: &Path,
     fix: bool,
     lints: &[&str],
     targets: &[&str],
 ) -> anyhow::Result<process::Output> {
     let mut command = cargo(directory);
-    let flags = std::iter::once("-A unused".to_owned())
-        .chain(LINTS.iter().map(|lint| format!("-A {lint}")))
-        .chain(lints.iter().map(|lint| format!("-W {lint}")))
-        .collect::<Vec<_>>()
-        .join(" ");
+    let mut flags = String::from("-A unused");
+    for lint in LINTS {
+        write!(flags, " -A {lint}")?;
+    }
+
+    for lint in lints {
+        write!(flags, " -W {lint}")?;
+    }
 
     command.env("DYLINT_RUSTFLAGS", flags).args([
         "dylint",
@@ -117,37 +142,36 @@ pub(crate) fn messages(output: &process::Output) -> impl Iterator<Item = serde_j
         .stdout
         .split(|byte| *byte == b'\n')
         .filter_map(|line| serde_json::from_slice::<serde_json::Value>(line).ok())
-        .filter(|message| message["reason"] == "compiler-message")
+        .filter_map(|mut event| (event["reason"] == "compiler-message").then(|| event["message"].take()))
 }
 
-pub(crate) fn diagnostics(output: &process::Output, lint: &str) -> Vec<serde_json::Value> {
-    lint_messages(output, lint).collect()
+pub(crate) fn diagnostics<'a>(
+    output: &'a process::Output,
+    lint: &'a str,
+) -> impl Iterator<Item = serde_json::Value> + 'a {
+    messages(output).filter(move |message| message["code"]["code"] == lint)
 }
 
 pub(crate) fn has_lint(output: &process::Output, lint: &str) -> bool {
-    lint_messages(output, lint).next().is_some()
+    diagnostics(output, lint).next().is_some()
 }
 
-fn lint_messages<'a>(output: &'a process::Output, lint: &'a str) -> impl Iterator<Item = serde_json::Value> + 'a {
-    messages(output).filter(move |message| message["message"]["code"]["code"] == lint)
-}
-
-pub(crate) fn source(directory: &TempDir) -> anyhow::Result<String> {
+pub(crate) fn source(directory: &Path) -> anyhow::Result<String> {
     read(directory, "src/lib.rs")
 }
 
-pub(crate) fn read(directory: &TempDir, relative: &str) -> anyhow::Result<String> {
-    Ok((path!(directory.path()) / relative).read_to_string_sync()?)
+pub(crate) fn read(directory: &Path, relative: &str) -> anyhow::Result<String> {
+    Ok((directory / relative).read_to_string_sync()?)
 }
 
-pub(crate) fn write(directory: &TempDir, relative: &str, content: &str) -> anyhow::Result<()> {
-    let file = path!(directory.path()) / relative;
+pub(crate) fn write(directory: &Path, relative: &str, content: &str) -> anyhow::Result<()> {
+    let file = directory / relative;
     file.create_parent_dir_all_sync()?;
     file.write_sync(content)?;
     Ok(())
 }
 
-pub(crate) fn dependency(directory: &TempDir, entries: &str) -> anyhow::Result<()> {
+pub(crate) fn dependency(directory: &Path, entries: &str) -> anyhow::Result<()> {
     let manifest = read(directory, "Cargo.toml")?;
     write(
         directory,

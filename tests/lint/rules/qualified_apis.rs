@@ -1,4 +1,4 @@
-use tempfile::TempDir;
+use pathkit::Path;
 
 use crate::support;
 
@@ -8,7 +8,7 @@ const SERDE_JSON: &str = "serde_json=\"=1.0.154\"";
 const TOKIO: &str = "tokio={version=\"=1.54.1\",features=[\"rt\",\"sync\"]}";
 const TRACING_SUBSCRIBER: &str = "tracing-subscriber={version=\"=0.3.23\",default-features=false,features=[\"fmt\"]}";
 
-fn fixture(source: &str, dependencies: &[&str]) -> anyhow::Result<TempDir> {
+fn fixture(source: &str, dependencies: &[&str]) -> anyhow::Result<support::Fixture> {
     let directory = support::fixture(source)?;
     if !dependencies.is_empty() {
         support::dependency(&directory, &dependencies.join("\n"))?;
@@ -17,10 +17,10 @@ fn fixture(source: &str, dependencies: &[&str]) -> anyhow::Result<TempDir> {
     Ok(directory)
 }
 
-fn diagnostics(directory: &TempDir) -> anyhow::Result<usize> {
+fn diagnostics(directory: &Path) -> anyhow::Result<usize> {
     let output = support::run(directory, false, LINT)?;
     assert!(output.status.success(), "{output:?}");
-    Ok(support::diagnostics(&output, LINT).len())
+    Ok(support::diagnostics(&output, LINT).count())
 }
 
 // Asserts the expected number of diagnostics, then returns the fixed source once it is clean.
@@ -116,11 +116,12 @@ fn results_are_rewritten_even_without_an_anyhow_dependency() -> anyhow::Result<(
     let directory = fixture("pub fn unit() -> Result<(), u8> { Ok(()) }\n", &[])?;
     let output = support::run(&directory, false, LINT)?;
     assert!(output.status.success(), "{output:?}");
-    let replacements: Vec<_> = support::diagnostics(&output, LINT)
+    let diagnostics: Vec<_> = support::diagnostics(&output, LINT).collect();
+    let replacements: Vec<_> = diagnostics
         .iter()
-        .flat_map(|message| message["message"]["children"].as_array().cloned().unwrap_or_default())
-        .flat_map(|child| child["spans"].as_array().cloned().unwrap_or_default())
-        .filter_map(|span| span["suggested_replacement"].as_str().map(str::to_owned))
+        .flat_map(|message| message["children"].as_array().into_iter().flatten())
+        .flat_map(|child| child["spans"].as_array().into_iter().flatten())
+        .filter_map(|span| span["suggested_replacement"].as_str())
         .collect();
 
     assert_eq!(replacements, ["anyhow::Result"], "{output:?}");
@@ -317,8 +318,12 @@ pub fn layer() -> Option<fmt::format::Compact> {
 
 #[test]
 fn unknown_derives_block_fixes_inside_items() -> anyhow::Result<()> {
-    let source =
-        "use std::io::Error;\n#[derive(Debug, probe::Observe)]\npub struct Record { pub error: Option<Error> }\n";
+    let source = r"use std::io::Error;
+pub type Before = Error;
+#[derive(Debug, probe::Observe)]
+pub struct Record { pub error: Option<Error> }
+pub type After = Error;
+";
 
     let directory = support::fixture_with(
         source,
@@ -335,9 +340,13 @@ fn unknown_derives_block_fixes_inside_items() -> anyhow::Result<()> {
     )?;
 
     support::dependency(&directory, "probe={path=\"probe\"}")?;
-    assert_eq!(diagnostics(&directory)?, 1);
+    assert_eq!(diagnostics(&directory)?, 3);
     let output = support::run(&directory, true, LINT)?;
     assert!(output.status.success(), "{output:?}");
-    assert_eq!(support::source(&directory)?, source);
+    assert_eq!(
+        support::source(&directory)?,
+        source.replace("= Error;", "= std::io::Error;")
+    );
+
     Ok(())
 }
