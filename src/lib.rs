@@ -21,6 +21,7 @@ dylint_linting::dylint_library!();
 
 #[unsafe(no_mangle)]
 #[expect(
+    unsafe_code,
     clippy::no_mangle_with_rust_abi,
     reason = "Dylint loads this symbol using the compiler's Rust ABI"
 )]
