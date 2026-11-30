@@ -1,7 +1,4 @@
-use std::collections::BTreeMap;
-
 use foldhash::HashMap;
-use pathkit::Path;
 use ra_ap_syntax::TextRange;
 use rustc_hir::HirId;
 use rustc_lint::LateContext;
@@ -11,33 +8,35 @@ use rustc_span::{
 };
 
 use crate::workspace::{
-    ModuleSources,
+    ModuleFile,
     Workspace,
 };
 
 pub(crate) struct Fact<T> {
     pub(crate) range: TextRange,
-    pub(crate) module: LocalModId,
+    module: LocalModId,
     pub(crate) value: T,
 }
 
 pub(crate) struct Facts<T> {
-    files: BTreeMap<Path, Vec<Fact<T>>>,
+    files: HashMap<usize, Vec<Fact<T>>>,
 }
 
 impl<T> Default for Facts<T> {
     fn default() -> Self {
-        Self { files: BTreeMap::new() }
+        Self {
+            files: HashMap::default(),
+        }
     }
 }
 
 impl<T> Facts<T> {
     pub(crate) fn record(&mut self, cx: &LateContext<'_>, workspace: &mut Workspace, span: Span, id: HirId, value: T) {
-        let Some((path, range)) = workspace.locate(cx, span) else {
+        let Some((file_id, range)) = workspace.locate(cx, span) else {
             return;
         };
 
-        self.files.entry(path).or_default().push(Fact {
+        self.files.entry(file_id).or_default().push(Fact {
             range,
             module: cx.tcx.parent_module(id),
             value,
@@ -45,12 +44,12 @@ impl<T> Facts<T> {
     }
 
     // One value per range, or None when facts recorded at the same range disagree.
-    pub(crate) fn resolved(&self, path: &Path, modules: &ModuleSources) -> HashMap<TextRange, Option<T>>
+    pub(crate) fn resolve(&mut self, file: &ModuleFile) -> HashMap<TextRange, Option<T>>
     where
         T: Copy + PartialEq,
     {
         let mut values = HashMap::default();
-        for fact in self.file(path, modules) {
+        for fact in self.take(file) {
             values
                 .entry(fact.range)
                 .and_modify(|value: &mut Option<T>| {
@@ -64,11 +63,11 @@ impl<T> Facts<T> {
         values
     }
 
-    pub(crate) fn file<'a>(&'a self, path: &'a Path, modules: &'a ModuleSources) -> impl Iterator<Item = &'a Fact<T>> {
+    pub(crate) fn take(&mut self, file: &ModuleFile) -> impl Iterator<Item = Fact<T>> {
         self.files
-            .get(path)
+            .remove(&file.id)
             .into_iter()
             .flatten()
-            .filter(move |fact| modules.contains(path, fact.module))
+            .filter(move |fact| file.contains(fact.module))
     }
 }

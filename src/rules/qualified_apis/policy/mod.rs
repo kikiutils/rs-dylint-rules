@@ -25,8 +25,8 @@ use self::families::{
 #[derive(Debug, PartialEq, Eq)]
 pub(super) struct Api {
     pub(super) full: String,
-    // Trailing path that use sites must spell; `None` rejects every spelling.
-    pub(super) tail: Option<String>,
+    // Byte offset of the required ending in `full`. `None` rejects every spelling.
+    tail_start: Option<usize>,
     // The crate that `full` starts with.
     pub(super) root: &'static str,
     // Whether a fix may start with `root::`.
@@ -34,15 +34,19 @@ pub(super) struct Api {
 }
 
 impl Api {
+    fn tail(&self) -> Option<&str> {
+        self.tail_start.map(|start| &self.full[start..])
+    }
+
     pub(super) fn accepts(&self, spelled: &str) -> bool {
         let spelled = spelled.strip_prefix("::").unwrap_or(spelled);
-        self.tail.as_deref().is_some_and(|tail| {
+        self.tail().is_some_and(|tail| {
             spelled == tail || spelled.strip_suffix(tail).is_some_and(|prefix| prefix.ends_with("::"))
         })
     }
 
     pub(super) fn message(&self) -> String {
-        match self.tail.as_deref() {
+        match self.tail() {
             None => format!("use `{}` instead of the standard `Result`", self.full),
             Some(tail) if tail == self.full => format!("write this API as `{tail}`"),
             Some(tail) => format!("write this API as `{tail}` or `{}`", self.full),
@@ -63,11 +67,16 @@ struct Selection {
 impl Catalog {
     pub(super) fn build(cx: &LateContext<'_>) -> Self {
         let mut catalog = Self::default();
-        for family in FAMILIES {
-            for &krate in cx.tcx.crates(()) {
-                if cx.tcx.crate_name(krate).as_str() == family.krate() {
-                    catalog.family(cx, krate, family);
-                }
+        for &krate in cx.tcx.crates(()) {
+            let name = cx.tcx.crate_name(krate);
+            // Fixes can be used after declaring a missing dependency directly.
+            // std must already be a direct dependency.
+            let root_available =
+                name != sym::std || matches!(cx.tcx.extern_crate(krate), Some(entry) if entry.is_direct());
+
+            let name = name.as_str();
+            for family in FAMILIES.iter().filter(|family| family.krate() == name) {
+                catalog.family(cx, krate, family, root_available);
             }
         }
 
@@ -75,15 +84,8 @@ impl Catalog {
         catalog
     }
 
-    // A struct constructor is managed as its struct; enum variants are not managed.
-    pub(super) fn get(&self, cx: &LateContext<'_>, definition: DefId) -> Option<(DefId, &Api)> {
-        let definition = if matches!(cx.tcx.def_kind(definition), DefKind::Ctor(..)) {
-            cx.tcx.opt_parent(definition)?
-        } else {
-            definition
-        };
-
-        self.apis.get(&definition)?.api.as_ref().map(|api| (definition, api))
+    pub(super) fn get(&self, definition: DefId) -> Option<&Api> {
+        self.apis.get(&definition)?.api.as_ref()
     }
 
     fn standard_result(&mut self, cx: &LateContext<'_>) {
@@ -93,7 +95,7 @@ impl Catalog {
 
         let api = Api {
             full: "anyhow::Result".to_owned(),
-            tail: None,
+            tail_start: None,
             root: "anyhow",
             root_available: true,
         };
@@ -101,7 +103,7 @@ impl Catalog {
         self.select(definition, api, 0);
     }
 
-    fn family(&mut self, cx: &LateContext<'_>, krate: CrateNum, family: &'static Family) {
+    fn family(&mut self, cx: &LateContext<'_>, krate: CrateNum, family: &'static Family, root_available: bool) {
         let root = DefId {
             krate,
             index: CRATE_DEF_INDEX,
@@ -111,11 +113,8 @@ impl Catalog {
             return;
         };
 
-        // Fixes always write out other crates: a missing, renamed or re-export-only
-        // dependency must then be declared directly. std cannot be added that way, so
-        // it must already be a direct dependency; core is always in the extern prelude.
-        let root_available =
-            family.krate() != "std" || matches!(cx.tcx.extern_crate(krate), Some(entry) if entry.is_direct());
+        let root_name = family.krate();
+        let tail_start = Some(family.module.len() - family.spelling().len());
 
         for child in cx.tcx.module_children(module) {
             let Res::Def(kind, definition) = child.res else {
@@ -129,8 +128,8 @@ impl Catalog {
 
             let api = Api {
                 full: format!("{}::{name}", family.module),
-                tail: Some(format!("{}::{name}", family.spelling())),
-                root: family.krate(),
+                tail_start,
+                root: root_name,
                 root_available,
             };
 
@@ -200,7 +199,7 @@ mod tests {
     fn api(module: &'static str) -> Api {
         Api {
             full: format!("{module}::take"),
-            tail: Some("mem::take".to_owned()),
+            tail_start: Some(module.len() - "mem".len()),
             root: "std",
             root_available: true,
         }

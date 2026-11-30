@@ -1,5 +1,6 @@
 use ra_ap_syntax::{
     AstNode,
+    SyntaxKind,
     SyntaxNode,
     ast::{
         self,
@@ -9,11 +10,7 @@ use ra_ap_syntax::{
 
 use super::fix::reorder;
 use crate::{
-    diagnostic::{
-        Diagnostic,
-        Issue,
-        RuleOutput,
-    },
+    diagnostic::RuleOutput,
     syntax,
 };
 
@@ -58,6 +55,10 @@ fn check_scope(
     let mut uncertain = false;
 
     for node in scope.children() {
+        if !matches!(node.kind(), SyntaxKind::USE | SyntaxKind::MODULE) {
+            continue;
+        }
+
         let active = is_active(&node);
 
         if let Some(import) = ast::Use::cast(node.clone()) {
@@ -71,10 +72,7 @@ fn check_scope(
                     uncertain = true;
 
                     if active {
-                        output.report(Diagnostic {
-                            range: node.text_range(),
-                            message: message.to_owned(),
-                        });
+                        output.report(node.text_range(), message, None);
                     }
                 },
             }
@@ -89,32 +87,23 @@ fn check_scope(
         }
     }
 
+    let message = "expected external imports, then external mod declarations, then local imports";
     let mut highest = Group::External;
-    let mut violations = Vec::new();
-
-    for entry in entries.iter().filter(|entry| entry.active) {
-        if entry.group < highest {
-            violations.push(Diagnostic {
-                range: entry.node.text_range(),
-                message: "expected external imports, then external mod declarations, then local imports".to_owned(),
-            });
-        }
-
+    let mut violations = entries.iter().filter(|entry| entry.active).filter_map(|entry| {
+        let misplaced = entry.group < highest;
         highest = highest.max(entry.group);
-    }
+        misplaced.then(|| entry.node.text_range())
+    });
 
-    if violations.is_empty() {
-        return;
-    }
+    let Some(first) = violations.next() else { return };
 
-    if !uncertain && let Some(edit) = reorder(scope, &entries) {
-        output.issues.push(Issue {
-            diagnostics: violations,
-            fix: Some(vec![edit]),
-        });
+    let fix = if uncertain { None } else { reorder(scope, &entries) };
+    let issue = output.report(first, message, fix);
+    if issue.fix.is_some() {
+        issue.labels.extend(violations);
     } else {
-        for diagnostic in violations {
-            output.report(diagnostic);
+        for range in violations {
+            output.report(range, message, None);
         }
     }
 }
@@ -166,17 +155,16 @@ fn classify(
     }
 
     let list = tree.use_tree_list().ok_or(UNRESOLVED)?;
-    let groups = list
-        .use_trees()
-        .map(|tree| classify(&tree, resolve))
-        .collect::<anyhow::Result<Vec<_>, _>>()?;
+    let mut trees = list.use_trees();
+    let first = classify(&trees.next().ok_or(UNRESOLVED)?, resolve)?;
+    let mut mixed = false;
 
-    let first = *groups.first().ok_or(UNRESOLVED)?;
-    if groups.iter().all(|group| *group == first) {
-        Ok(first)
-    } else {
-        Err(MIXED)
+    // Keep classifying after a mismatch so a later branch's error takes precedence.
+    for tree in trees {
+        mixed |= classify(&tree, resolve)? != first;
     }
+
+    if mixed { Err(MIXED) } else { Ok(first) }
 }
 
 #[cfg(test)]
@@ -212,7 +200,7 @@ mod tests {
         let source = "use crate::{A as Alias, nested::*};\nmod child;\nuse std::{io, fmt};\n";
         let output = check(source);
         assert_eq!(output.issues.len(), 1);
-        assert_eq!(output.issues[0].diagnostics.len(), 2);
+        assert_eq!(output.issues[0].labels.len(), 1);
         assert_eq!(
             apply(source, &output),
             "use std::{io, fmt};\n\nmod child;\n\nuse crate::{A as Alias, nested::*};\n"
@@ -337,7 +325,7 @@ mod tests {
         );
 
         assert_eq!(output.issues.len(), 1);
-        assert_eq!(output.issues[0].diagnostics.len(), 1);
+        assert_eq!(output.issues[0].labels.len(), 0);
         assert!(output.issues[0].fix.is_none());
     }
 

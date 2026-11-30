@@ -1,5 +1,4 @@
 use foldhash::HashSet;
-use pathkit::Path;
 use ra_ap_syntax::AstNode;
 use rustc_hir::{
     self as hir,
@@ -16,7 +15,10 @@ use crate::{
     diagnostic::RuleOutput,
     facts::Facts,
     source::Source,
-    workspace::Workspace,
+    workspace::{
+        ModuleFile,
+        Workspace,
+    },
 };
 
 fn origin(resolution: Res) -> Option<Group> {
@@ -74,20 +76,28 @@ impl Collector {
         }
     }
 
-    pub(crate) fn analyze(&self, path: &Path, source: &Source, workspace: &Workspace) -> RuleOutput {
+    pub(crate) fn analyze(&mut self, file: &ModuleFile, source: &Source) -> RuleOutput {
         let root = source.parsed.syntax();
-        let imports = self.facts.resolved(path, &workspace.modules);
-        let active: HashSet<_> = self
-            .facts
-            .file(path, &workspace.modules)
-            .flat_map(|fact| root.covering_element(fact.range).ancestors())
-            .collect();
+        let resolved = self.facts.resolve(file);
+        if resolved.is_empty() {
+            return RuleOutput::default();
+        }
+
+        let mut active = HashSet::default();
+        for &range in resolved.keys() {
+            for node in root.covering_element(range).ancestors() {
+                // A recorded node's remaining ancestors are already in the set.
+                if !active.insert(node) {
+                    break;
+                }
+            }
+        }
 
         analysis::analyze(
             root,
             &|path| {
                 let range = path.segment()?.name_ref()?.syntax().text_range();
-                imports.get(&range).copied().flatten().flatten()
+                resolved.get(&range).copied().flatten().flatten()
             },
             &|node| active.contains(node),
         )

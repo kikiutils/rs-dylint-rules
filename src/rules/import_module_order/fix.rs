@@ -75,7 +75,7 @@ pub(super) fn reorder(scope: &SyntaxNode, entries: &[Entry]) -> Option<Edit> {
     // Indentation is not inferred; rustfmt lays out the moved declarations.
     let mut ordered: Vec<_> = entries.iter().collect();
     ordered.sort_by_key(|entry| entry.group);
-    let mut replacement = String::new();
+    let mut replacement = String::with_capacity(range.len().into());
     let mut previous = None;
 
     for entry in ordered {
@@ -87,11 +87,14 @@ pub(super) fn reorder(scope: &SyntaxNode, entries: &[Entry]) -> Option<Edit> {
             }
         }
 
-        replacement.push_str(&entry.node.to_string());
+        entry.node.text().for_each_chunk(|chunk| replacement.push_str(chunk));
         previous = Some(entry.group);
     }
 
-    Some(Edit { range, replacement })
+    Some(Edit {
+        range,
+        replacement: replacement.into(),
+    })
 }
 
 fn is_barrier(element: SyntaxElement) -> bool {

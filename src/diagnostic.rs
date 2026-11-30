@@ -1,3 +1,5 @@
+use std::borrow::Cow;
+
 use ra_ap_syntax::TextRange;
 use rustc_errors::{
     Applicability,
@@ -6,65 +8,67 @@ use rustc_errors::{
 use rustc_hir::CRATE_HIR_ID;
 use rustc_lint::LateContext;
 
-use crate::{
-    rules::Rule,
-    source::Source,
-};
+use crate::source::Source;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Diagnostic {
-    pub(crate) range: TextRange,
-    pub(crate) message: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Edit {
     pub(crate) range: TextRange,
-    pub(crate) replacement: String,
+    pub(crate) replacement: Cow<'static, str>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Issue {
-    pub(crate) diagnostics: Vec<Diagnostic>,
-    pub(crate) fix: Option<Vec<Edit>>,
+    pub(crate) range: TextRange,
+    pub(crate) message: Cow<'static, str>,
+    pub(crate) labels: Vec<TextRange>,
+    pub(crate) fix: Option<Edit>,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct RuleOutput {
     pub(crate) issues: Vec<Issue>,
 }
 
 impl RuleOutput {
-    pub(crate) fn report(&mut self, diagnostic: Diagnostic) {
-        self.issues.push(Issue {
-            diagnostics: vec![diagnostic],
-            fix: None,
-        });
+    pub(crate) fn report(
+        &mut self,
+        range: TextRange,
+        message: impl Into<Cow<'static, str>>,
+        fix: Option<Edit>,
+    ) -> &mut Issue {
+        self.issues.push_mut(Issue {
+            range,
+            message: message.into(),
+            labels: Vec::new(),
+            fix,
+        })
     }
 
-    // Diagnostics are emitted at crate level; item and module lint levels are not consulted.
-    pub(crate) fn emit(&self, cx: &LateContext<'_>, rule: Rule, source: &Source, can_fix: bool) {
-        for issue in &self.issues {
-            let Some((diagnostic, others)) = issue.diagnostics.split_first() else {
-                continue;
-            };
-
+    pub(crate) fn emit(
+        self,
+        cx: &LateContext<'_>,
+        source: &Source,
+        lint: &'static rustc_lint_defs::Lint,
+        help: &'static str,
+        can_fix: bool,
+    ) {
+        for issue in self.issues {
             cx.tcx.emit_node_span_lint(
-                rule.lint(),
+                lint,
                 CRATE_HIR_ID,
-                source.span(diagnostic.range),
+                source.span(issue.range),
                 DiagDecorator(|diag| {
-                    diag.primary_message(diagnostic.message.clone());
-                    for other in others {
-                        diag.span_label(source.span(other.range), other.message.clone());
+                    for range in issue.labels {
+                        diag.span_label(source.span(range), issue.message.clone());
                     }
 
-                    if let Some(fix) = issue.fix.as_ref().filter(|_| can_fix) {
-                        diag.multipart_suggestion(
-                            rule.help(),
-                            fix.iter()
-                                .map(|edit| (source.span(edit.range), edit.replacement.clone()))
-                                .collect(),
+                    diag.primary_message(issue.message);
+
+                    if let Some(edit) = issue.fix.filter(|_| can_fix) {
+                        diag.span_suggestion_verbose(
+                            source.span(edit.range),
+                            help,
+                            edit.replacement,
                             Applicability::MachineApplicable,
                         );
                     }

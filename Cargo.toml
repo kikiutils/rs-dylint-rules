@@ -159,7 +159,6 @@ dylint_linting = "6.4.0"
 foldhash = "0.2.0"
 pathkit = "4.0.2"
 ra_ap_syntax = "0.0.364"
-strum = { version = "0.28.0", features = ["derive"] }
 
 # -----------------------------------------------------------------------------
 # OS / family-specific dependencies

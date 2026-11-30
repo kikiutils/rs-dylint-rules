@@ -1,54 +1,101 @@
+use foldhash::HashMap;
 use ra_ap_syntax::{
     AstNode,
     SyntaxKind,
     SyntaxNode,
+    SyntaxNodePtr,
     TextRange,
     ast,
 };
 
 use crate::syntax;
 
-// Replacing a path keeps the item and attribute order, so known derives and their
-// helpers are safe; unknown attribute macros may read the tokens literally.
-pub(super) fn protected(node: &SyntaxNode, resolve: &impl Fn(TextRange) -> Option<&'static [&'static str]>) -> bool {
-    syntax::protected_with(node, |attribute| {
-        let owner = attribute.syntax().ancestors().find(|node| {
-            ast::Struct::can_cast(node.kind()) || ast::Enum::can_cast(node.kind()) || ast::Union::can_cast(node.kind())
-        });
-
-        let helpers: Vec<_> = owner
-            .iter()
-            .flat_map(SyntaxNode::children)
-            .filter_map(ast::Attr::cast)
-            .filter_map(|attribute| attribute.meta())
-            .flat_map(derive_paths)
-            .filter_map(resolve)
-            .flatten()
-            .copied()
-            .collect();
-
-        attribute.meta().is_some_and(|meta| safe(meta, &helpers, resolve))
-    })
+#[derive(Default)]
+pub(super) struct Protection {
+    scopes: HashMap<SyntaxNodePtr, bool>,
 }
 
-fn safe(meta: ast::Meta, helpers: &[&str], resolve: &impl Fn(TextRange) -> Option<&'static [&'static str]>) -> bool {
+impl Protection {
+    pub(super) fn protected(
+        &mut self,
+        node: &SyntaxNode,
+        resolve: &impl Fn(TextRange) -> Option<&'static [&'static str]>,
+    ) -> bool {
+        node.ancestors().any(|node| {
+            let protected = || protected_attrs(&node, resolve);
+            if syntax::is_scope(&node) {
+                *self.scopes.entry(SyntaxNodePtr::new(&node)).or_insert_with(protected)
+            } else {
+                protected()
+            }
+        })
+    }
+}
+
+// Replacing a path keeps the item and attribute order, so known derives and their
+// helpers are safe; unknown attribute macros may read the tokens literally.
+fn protected_attrs(node: &SyntaxNode, resolve: &impl Fn(TextRange) -> Option<&'static [&'static str]>) -> bool {
+    node.children()
+        .filter_map(ast::Attr::cast)
+        .any(|attribute| !attribute.meta().is_some_and(|meta| safe(meta, &attribute, resolve)))
+}
+
+fn safe(
+    meta: ast::Meta,
+    attribute: &ast::Attr,
+    resolve: &impl Fn(TextRange) -> Option<&'static [&'static str]>,
+) -> bool {
     if let ast::Meta::CfgAttrMeta(cfg) = meta {
-        return cfg.metas().all(|meta| safe(meta, helpers, resolve));
+        return cfg.metas().all(|meta| safe(meta, attribute, resolve));
+    }
+
+    if syntax::inert_meta(meta.clone()) {
+        return true;
     }
 
     if let Some(paths) = derive_list(&meta) {
         return paths.into_iter().all(|range| resolve(range).is_some());
     }
 
-    syntax::inert_meta(meta.clone()) || meta.simple_name().is_some_and(|name| helpers.contains(&name.as_str()))
+    meta.simple_name()
+        .is_some_and(|name| has_helper(attribute, name.as_str(), resolve))
 }
 
-fn derive_paths(meta: ast::Meta) -> Vec<TextRange> {
+fn has_helper(
+    attribute: &ast::Attr,
+    name: &str,
+    resolve: &impl Fn(TextRange) -> Option<&'static [&'static str]>,
+) -> bool {
+    attribute
+        .syntax()
+        .ancestors()
+        .find(|node| {
+            ast::Struct::can_cast(node.kind()) || ast::Enum::can_cast(node.kind()) || ast::Union::can_cast(node.kind())
+        })
+        .is_some_and(|owner| {
+            owner
+                .children()
+                .filter_map(ast::Attr::cast)
+                .filter_map(|attribute| attribute.meta())
+                .any(|meta| derive_has_helper(meta, name, resolve))
+        })
+}
+
+fn derive_has_helper(
+    meta: ast::Meta,
+    name: &str,
+    resolve: &impl Fn(TextRange) -> Option<&'static [&'static str]>,
+) -> bool {
     if let ast::Meta::CfgAttrMeta(cfg) = meta {
-        return cfg.metas().flat_map(derive_paths).collect();
+        return cfg.metas().any(|meta| derive_has_helper(meta, name, resolve));
     }
 
-    derive_list(&meta).unwrap_or_default()
+    derive_list(&meta).is_some_and(|paths| {
+        paths
+            .into_iter()
+            .filter_map(resolve)
+            .any(|helpers| helpers.contains(&name))
+    })
 }
 
 // Path ranges in `derive(...)`, or None when the attribute is not a plain derive list.
@@ -105,7 +152,7 @@ mod tests {
 
     fn protected(attributes: &str) -> bool {
         let source = format!("{attributes}\npub struct Value {{ field: JsonValue }}");
-        super::protected(&name_ref(&source, "JsonValue"), &|range| match &source[range] {
+        super::Protection::default().protected(&name_ref(&source, "JsonValue"), &|range| match &source[range] {
             "serde::Serialize" => Some(&["serde"]),
             "Debug" => Some(&[]),
             _ => None,

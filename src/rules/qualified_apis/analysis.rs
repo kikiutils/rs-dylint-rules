@@ -1,27 +1,30 @@
+use std::iter::successors;
+
 use ra_ap_syntax::{
     AstNode,
     NodeOrToken,
     SyntaxKind,
     SyntaxNode,
+    SyntaxToken,
     TextRange,
     ast,
 };
+use rustc_span::Symbol;
 
 use super::{
+    attributes::Protection,
     names,
     policy::Api,
 };
 use crate::diagnostic::{
-    Diagnostic,
     Edit,
-    Issue,
     RuleOutput,
 };
 
 pub(super) struct Access<'a> {
     // From the path start to the end of the managed segment.
     pub(super) range: TextRange,
-    pub(super) spelled: &'a str,
+    pub(super) spelled: Symbol,
     pub(super) api: &'a Api,
     // A segment before the managed one names a local module, which may re-export
     // another API under other configurations.
@@ -31,36 +34,24 @@ pub(super) struct Access<'a> {
 pub(super) fn analyze(
     root: &SyntaxNode,
     mut accesses: Vec<Access<'_>>,
-    protected: &impl Fn(&SyntaxNode) -> bool,
+    derive: &impl Fn(TextRange) -> Option<&'static [&'static str]>,
     type_import: &impl Fn(TextRange) -> Option<bool>,
     local_module_segment: &impl Fn(TextRange) -> bool,
 ) -> RuleOutput {
     accesses.sort_by_key(|access| access.range.start());
     let mut output = RuleOutput::default();
-    for access in accesses {
-        let element = root.covering_element(access.range);
-        let Some(node) = element.as_node().cloned().or_else(|| element.parent()) else {
+    let mut scopes = names::Scopes::new(
+        accesses
+            .iter()
+            .map(|access| (access.api.root, first_segment(access.spelled.as_str()))),
+    );
+
+    let mut protection = Protection::default();
+    for access in &accesses {
+        let spelled = access.spelled.as_str();
+        let Some((node, commented)) = matching_node(root, access.range, spelled) else {
             continue;
         };
-
-        let mut text = String::new();
-        let mut commented = false;
-        for token in node
-            .descendants_with_tokens()
-            .filter_map(NodeOrToken::into_token)
-            .filter(|token| access.range.contains_range(token.text_range()))
-        {
-            match token.kind() {
-                SyntaxKind::WHITESPACE => {},
-                SyntaxKind::COMMENT => commented = true,
-                _ => text.push_str(token.text()),
-            }
-        }
-
-        // Generated code can reuse a span for other tokens.
-        if text != access.spelled {
-            continue;
-        }
 
         let rewritable = access.api.root_available
             && !access.via_local_module
@@ -75,27 +66,52 @@ pub(super) fn analyze(
                 .ancestors()
                 .filter_map(ast::MacroCall::cast)
                 .all(|call| expression_macro(&call))
-            && !protected(&node)
-            && !names::shadowed(&node, access.api.root, type_import)
-            && !first_segment(access.spelled).is_some_and(|name| {
-                names::cfg_imported(&node, name) || names::reexported(&node, name, local_module_segment)
-            });
+            && !protection.protected(&node, derive)
+            && !scopes.blocks_rewrite(
+                &node,
+                access.api.root,
+                first_segment(spelled),
+                type_import,
+                local_module_segment,
+            );
 
-        output.issues.push(Issue {
-            diagnostics: vec![Diagnostic {
+        output.report(
+            access.range,
+            access.api.message(),
+            rewritable.then(|| Edit {
                 range: access.range,
-                message: access.api.message(),
-            }],
-            fix: rewritable.then(|| {
-                vec![Edit {
-                    range: access.range,
-                    replacement: access.api.full.clone(),
-                }]
+                replacement: access.api.full.clone().into(),
             }),
-        });
+        );
     }
 
     output
+}
+
+// Generated code can reuse a span for other tokens.
+fn matching_node(root: &SyntaxNode, range: TextRange, spelled: &str) -> Option<(SyntaxNode, bool)> {
+    let (node, first) = match root.covering_element(range) {
+        NodeOrToken::Node(node) => {
+            let first = node.token_at_offset(range.start()).right_biased();
+            (node, first)
+        },
+        NodeOrToken::Token(token) => (token.parent()?, Some(token)),
+    };
+
+    let mut expected = spelled;
+    let mut commented = false;
+    for token in successors(first, SyntaxToken::next_token)
+        .take_while(|token| token.text_range().start() < range.end())
+        .filter(|token| range.contains_range(token.text_range()))
+    {
+        match token.kind() {
+            SyntaxKind::WHITESPACE => {},
+            SyntaxKind::COMMENT => commented = true,
+            _ => expected = expected.strip_prefix(token.text())?,
+        }
+    }
+
+    expected.is_empty().then_some((node, commented))
 }
 
 // Macros that parse their input as Rust expressions or patterns. Others may match

@@ -1,12 +1,14 @@
 use std::{
     cell::OnceCell,
-    collections::{
-        BTreeMap,
-        BTreeSet,
-    },
-    sync::Arc,
+    collections::BTreeMap,
 };
 
+use foldhash::{
+    HashMap,
+    HashMapExt,
+    HashSet,
+    HashSetExt,
+};
 use pathkit::{
     Path,
     path,
@@ -24,97 +26,94 @@ use rustc_span::{
     def_id::LocalModId,
 };
 
-struct Module {
-    id: LocalModId,
-    range: TextRange,
+pub(crate) struct ModuleFile {
+    pub(crate) id: usize,
+    pub(crate) anchor: Span,
+    modules: HashMap<LocalModId, TextRange>,
 }
 
-// Module ownership excludes include! fragments. Equal ranges in distinct modules
-// identify a shared physical source; distinct inline module ranges are safe.
-#[derive(Default)]
-pub(crate) struct ModuleSources {
-    modules: BTreeMap<Path, Vec<Module>>,
-    shared: BTreeSet<Path>,
-}
+impl ModuleFile {
+    pub(crate) fn contains(&self, module: LocalModId) -> bool {
+        self.modules.contains_key(&module)
+    }
 
-impl ModuleSources {
-    fn record(&mut self, path: Path, range: TextRange, module: LocalModId) {
-        let entries = self.modules.entry(path.clone()).or_default();
-        if entries.iter().any(|entry| entry.range == range && entry.id != module) {
-            self.shared.insert(path);
+    // Distinct inline modules can be fixed independently. Equal source ranges
+    // in different modules refer to the same physical source.
+    pub(crate) fn can_fix(&self) -> bool {
+        if self.modules.len() < 2 {
+            return true;
         }
 
-        entries.push(Module { id: module, range });
-    }
-
-    pub(crate) fn contains(&self, path: &Path, module: LocalModId) -> bool {
-        self.modules
-            .get(path)
-            .is_some_and(|entries| entries.iter().any(|entry| entry.id == module))
-    }
-
-    pub(crate) fn contains_path(&self, path: &Path) -> bool {
-        self.modules.contains_key(path)
-    }
-
-    pub(crate) fn can_fix(&self, path: &Path) -> bool {
-        !self.shared.contains(path)
+        let mut seen = HashSet::with_capacity(self.modules.len());
+        self.modules.values().all(|range| seen.insert(range))
     }
 }
 
 #[derive(Default)]
 pub(crate) struct Workspace {
     root: OnceCell<Option<Path>>,
-    paths: BTreeMap<BytePos, Option<Path>>,
-    pub(crate) files: BTreeMap<Path, Span>,
-    pub(crate) modules: ModuleSources,
+    by_start: HashMap<BytePos, Option<usize>>,
+    by_path: BTreeMap<Path, usize>,
+    files: Vec<ModuleFile>,
 }
 
 impl Workspace {
-    fn file(cx: &LateContext<'_>, span: Span) -> Option<Arc<rustc_span::SourceFile>> {
+    pub(crate) fn locate(&mut self, cx: &LateContext<'_>, span: Span) -> Option<(usize, TextRange)> {
         if span.is_dummy() {
             return None;
         }
 
-        let file = cx.sess().source_map().lookup_source_file(span.lo());
-        file.contains(span.hi()).then_some(file)
-    }
+        let map = cx.sess().source_map();
+        let file = map.lookup_source_file(span.lo());
+        if !file.contains(span.hi()) {
+            return None;
+        }
 
-    fn range(file: &rustc_span::SourceFile, span: Span) -> TextRange {
-        TextRange::new(
-            file.original_relative_byte_pos(span.lo()).0.into(),
-            file.original_relative_byte_pos(span.hi()).0.into(),
-        )
-    }
+        let id = (*self.by_start.entry(file.start_pos).or_insert_with(|| {
+            let FileName::Real(name) = &file.name else { return None };
+            let root = self
+                .root
+                .get_or_init(|| path!(map.working_dir().local_path()?).canonicalize_sync().ok())
+                .as_ref()?;
 
-    pub(crate) fn locate(&mut self, cx: &LateContext<'_>, span: Span) -> Option<(Path, TextRange)> {
-        let file = Self::file(cx, span)?;
-        let root = self.root.get_or_init(|| {
-            path!(cx.sess().source_map().working_dir().local_path()?)
-                .canonicalize_sync()
-                .ok()
-        });
+            let path = path!(name.local_path()?).canonicalize_sync().ok()?;
+            if !path.starts_with(root) {
+                return None;
+            }
 
-        let path = self
-            .paths
-            .entry(file.start_pos)
-            .or_insert_with(|| {
-                let FileName::Real(name) = &file.name else { return None };
-                let path = path!(name.local_path()?).canonicalize_sync().ok()?;
-                path.starts_with(root.as_ref()?).then_some(path)
-            })
-            .as_ref()?
-            .clone();
+            // rustc can load the same file through more than one path.
+            Some(*self.by_path.entry(path).or_insert_with(|| {
+                let id = self.files.len();
+                self.files.push(ModuleFile {
+                    id,
+                    anchor: span,
+                    modules: HashMap::new(),
+                });
 
-        self.files.entry(path.clone()).or_insert(span);
-        Some((path, Self::range(&file, span)))
+                id
+            }))
+        }))?;
+
+        Some((
+            id,
+            TextRange::new(
+                file.original_relative_byte_pos(span.lo()).0.into(),
+                file.original_relative_byte_pos(span.hi()).0.into(),
+            ),
+        ))
     }
 
     pub(crate) fn module(&mut self, cx: &LateContext<'_>, span: Span, module: LocalModId) {
-        let Some((path, range)) = self.locate(cx, span) else {
-            return;
-        };
+        if let Some((id, range)) = self.locate(cx, span) {
+            self.files[id].modules.insert(module, range);
+        }
+    }
 
-        self.modules.record(path, range, module);
+    pub(crate) fn module_files(&self) -> impl Iterator<Item = (&Path, &ModuleFile)> {
+        // Keep diagnostic order deterministic and exclude include! fragments.
+        self.by_path
+            .iter()
+            .map(|(path, &id)| (path, &self.files[id]))
+            .filter(|(_, file)| !file.modules.is_empty())
     }
 }

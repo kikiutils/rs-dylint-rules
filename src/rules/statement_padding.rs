@@ -10,9 +10,7 @@ use ra_ap_syntax::{
 
 use crate::{
     diagnostic::{
-        Diagnostic,
         Edit,
-        Issue,
         RuleOutput,
     },
     source::Source,
@@ -40,9 +38,14 @@ fn analyze_syntax(root: &SyntaxNode, source: &str) -> RuleOutput {
                 | SyntaxKind::STMT_LIST
         )
     }) {
-        let children: Vec<_> = scope.children().collect();
-        for pair in children.windows(2) {
-            check_pair(source, &pair[0], &pair[1], &mut output);
+        let mut children = scope.children();
+        let Some(mut current) = children.next() else {
+            continue;
+        };
+
+        for next in children {
+            check_pair(source, &current, &next, &mut output);
+            current = next;
         }
     }
 
@@ -58,6 +61,24 @@ fn check_pair(source: &str, current: &SyntaxNode, next: &SyntaxNode, output: &mu
         return;
     }
 
+    let item = ast::Item::can_cast(current.kind());
+    let needs_multiline = !item || (is_const_static_or_type_alias(current) && is_const_static_or_type_alias(next));
+    if needs_multiline && !is_multiline(source, current) {
+        return;
+    }
+
+    // Splitting a line is a layout decision, so same-line neighbours are only diagnosed.
+    let offset = if let Some((whitespace, newline)) = padding_whitespace(current) {
+        let text = whitespace.text();
+        if text[newline + 1..].contains('\n') {
+            return;
+        }
+
+        Some(whitespace.text_range().start() + TextSize::of(&text[..=newline]))
+    } else {
+        None
+    };
+
     // Do not highlight ordinary leading comments, which may actually trail the
     // previous element. Attributes and doc comments remain part of the item.
     let start = current
@@ -65,50 +86,26 @@ fn check_pair(source: &str, current: &SyntaxNode, next: &SyntaxNode, output: &mu
         .find(|element| !matches!(element.kind(), SyntaxKind::WHITESPACE | SyntaxKind::COMMENT))
         .map_or(current.text_range().start(), |element| element.text_range().start());
 
-    let current_range = TextRange::new(start, current.text_range().end());
-    let multiline = is_multiline(source, current);
-    if is_const_static_or_type_alias(current) && !multiline && is_const_static_or_type_alias(next) {
-        return;
-    }
-
-    let item = ast::Item::can_cast(current.kind());
-    if !multiline && !item {
-        return;
-    }
-
     let message = if item {
         "expected a blank line after this item"
     } else {
         "expected a blank line after this multi-line statement"
     };
 
-    // Splitting a line is a layout decision, so same-line neighbours are only diagnosed.
-    let Some((whitespace, newline)) = padding_whitespace(current) else {
-        output.report(Diagnostic {
-            range: current_range,
-            message: format!("{message}; the next element starts on the same line"),
-        });
-
-        return;
+    let message = if offset.is_some() {
+        std::borrow::Cow::Borrowed(message)
+    } else {
+        format!("{message}; the next element starts on the same line").into()
     };
 
-    let text = whitespace.text();
-    if text[newline + 1..].contains('\n') {
-        return;
-    }
-
-    let offset = whitespace.text_range().start() + TextSize::of(&text[..=newline]);
-
-    output.issues.push(Issue {
-        diagnostics: vec![Diagnostic {
-            range: current_range,
-            message: message.to_owned(),
-        }],
-        fix: Some(vec![Edit {
+    output.report(
+        TextRange::new(start, current.text_range().end()),
+        message,
+        offset.map(|offset| Edit {
             range: TextRange::empty(offset),
-            replacement: "\n".to_owned(),
-        }]),
-    });
+            replacement: "\n".into(),
+        }),
+    );
 }
 
 // Walk tokens rather than node ranges: the parser may attach a trailing comment
@@ -177,7 +174,6 @@ mod tests {
 
     use crate::{
         diagnostic::{
-            Diagnostic,
             Edit,
             Issue,
             RuleOutput,
@@ -292,14 +288,13 @@ mod tests {
                 check(source),
                 RuleOutput {
                     issues: vec![Issue {
-                        diagnostics: vec![Diagnostic {
-                            range: TextRange::at(start.into(), 11.into()),
-                            message: message.to_owned(),
-                        }],
-                        fix: offset.map(|offset| vec![Edit {
+                        range: TextRange::at(start.into(), 11.into()),
+                        message: message.into(),
+                        labels: vec![],
+                        fix: offset.map(|offset| Edit {
                             range: TextRange::empty(TextSize::from(offset)),
-                            replacement: "\n".to_owned(),
-                        }]),
+                            replacement: "\n".into(),
+                        }),
                     }],
                 },
                 "{source}"

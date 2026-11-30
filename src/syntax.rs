@@ -23,25 +23,20 @@ pub(crate) fn inert_meta(meta: ast::Meta) -> bool {
         return meta.meta().is_some_and(inert_meta);
     }
 
-    // Tool attributes such as `rustfmt::skip` are always multi-segment paths.
-    if meta.path().is_some_and(|path| {
-        path.qualifier().is_some()
-            && path
-                .first_segment()
-                .and_then(|segment| segment.name_ref())
-                .is_some_and(|name| matches!(name.text(), "rustfmt" | "clippy" | "diagnostic"))
-    }) {
-        return true;
-    }
+    if let Some(path) = meta.path()
+        && path.qualifier().is_some()
+    {
+        // Tool attributes are inert. The known async macros re-emit function bodies.
+        if path
+            .first_segment()
+            .and_then(|segment| segment.name_ref())
+            .is_some_and(|name| matches!(name.text(), "rustfmt" | "clippy" | "diagnostic"))
+        {
+            return true;
+        }
 
-    // These re-emit function bodies as raw tokens inside async blocks.
-    if meta.path().is_some_and(|path| {
-        matches!(
-            path.to_string().as_str(),
-            "tokio::test" | "tokio::main" | "async_trait::async_trait"
-        )
-    }) {
-        return true;
+        let text = path.syntax().text();
+        return text == "tokio::test" || text == "tokio::main" || text == "async_trait::async_trait";
     }
 
     meta.simple_name().is_some_and(|name| {
@@ -90,13 +85,9 @@ pub(crate) fn inert_meta(meta: ast::Meta) -> bool {
 }
 
 pub(crate) fn protected(node: &SyntaxNode) -> bool {
-    protected_with(node, |_| false)
-}
-
-pub(crate) fn protected_with(node: &SyntaxNode, extra_safe: impl Fn(&ast::Attr) -> bool) -> bool {
     node.ancestors().any(|node| {
         node.children()
             .filter_map(ast::Attr::cast)
-            .any(|attribute| !attribute.meta().is_some_and(inert_meta) && !extra_safe(&attribute))
+            .any(|attribute| !attribute.meta().is_some_and(inert_meta))
     })
 }

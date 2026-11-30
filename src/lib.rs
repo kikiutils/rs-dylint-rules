@@ -1,6 +1,5 @@
 #![feature(default_field_values, rustc_private)]
 
-extern crate rustc_attr_ir;
 extern crate rustc_errors;
 extern crate rustc_hir;
 extern crate rustc_lint;
@@ -10,7 +9,6 @@ extern crate rustc_span;
 
 mod diagnostic;
 mod facts;
-mod pass;
 mod rules;
 mod source;
 mod syntax;
@@ -27,6 +25,6 @@ dylint_linting::dylint_library!();
     reason = "Dylint loads this symbol using the compiler's Rust ABI"
 )]
 pub fn register_lints(_session: &rustc_session::Session, store: &mut rustc_lint::LintStore) {
-    store.register_lints(&rules::lints());
-    store.register_late_lint_pass(Box::new(|_| Box::<pass::KikiRules>::default()));
+    store.register_lints(&rules::KikiRules::lint_vec());
+    store.register_late_lint_pass(Box::new(|_| Box::<rules::KikiRules>::default()));
 }

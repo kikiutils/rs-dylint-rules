@@ -1,10 +1,7 @@
-use std::cell::OnceCell;
-
 use foldhash::{
     HashMap,
     HashSet,
 };
-use pathkit::Path;
 use ra_ap_syntax::AstNode;
 use rustc_hir::{
     self as hir,
@@ -26,7 +23,6 @@ use super::{
         self,
         Access,
     },
-    attributes,
     derives,
     policy::Catalog,
 };
@@ -34,7 +30,10 @@ use crate::{
     diagnostic::RuleOutput,
     facts::Facts,
     source::Source,
-    workspace::Workspace,
+    workspace::{
+        ModuleFile,
+        Workspace,
+    },
 };
 
 #[derive(Clone, Copy, PartialEq)]
@@ -46,7 +45,8 @@ struct Use {
 
 #[derive(Default)]
 pub(crate) struct Collector {
-    catalog: OnceCell<Catalog>,
+    catalog: Option<Catalog>,
+    spelling: String,
     uses: Facts<Use>,
     derives: Facts<&'static [&'static str]>,
     // Keyed by the range of the import's last path segment.
@@ -58,8 +58,8 @@ pub(crate) struct Collector {
 
 impl Collector {
     pub(crate) fn check_item(&mut self, cx: &LateContext<'_>, workspace: &mut Workspace, item: &hir::Item<'_>) {
-        if let Some((span, id, helpers)) = derives::derive(cx, item) {
-            self.derives.record(cx, workspace, span, id, helpers);
+        if let Some((span, helpers)) = derives::derive(cx, item) {
+            self.derives.record(cx, workspace, span, item.hir_id(), helpers);
         }
     }
 
@@ -79,10 +79,10 @@ impl Collector {
         // binds is visited separately.
         if matches!(cx.tcx.hir_owner_node(id.owner), hir::OwnerNode::Item(item) if matches!(item.kind, hir::ItemKind::Use(..)))
         {
-            if let Some((segment, prefix)) = path.segments.split_last() {
+            if let Some(segment) = path.segments.last() {
                 let types = path.res.ns() == Some(Namespace::TypeNS);
                 self.type_imports.record(cx, workspace, segment.ident.span, id, types);
-                for segment in prefix.iter().chain([segment]).filter(|segment| local_module(segment)) {
+                for segment in path.segments.iter().filter(|segment| local_module(segment)) {
                     self.local_module_segments
                         .record(cx, workspace, segment.ident.span, id, ());
                 }
@@ -91,19 +91,24 @@ impl Collector {
             return;
         }
 
-        let catalog = self.catalog.get_or_init(|| Catalog::build(cx));
+        let catalog = self.catalog.get_or_insert_with(|| Catalog::build(cx));
         let last = path.segments.len().saturating_sub(1);
         let Some((index, definition, api)) = path.segments.iter().enumerate().find_map(|(index, segment)| {
             // rustc records segment resolutions only for modules and for a type followed
             // by an associated item, so a resolved final segment has none of its own.
             let resolution = if index == last { path.res } else { segment.res };
-            let Res::Def(_, definition) = resolution else {
+            let Res::Def(kind, definition) = resolution else {
                 return None;
             };
 
-            catalog
-                .get(cx, definition)
-                .map(|(definition, api)| (index, definition, api))
+            // Unit and tuple struct constructors are managed as their struct.
+            let definition = if matches!(kind, DefKind::Ctor(..)) {
+                cx.tcx.opt_parent(definition)?
+            } else {
+                definition
+            };
+
+            catalog.get(definition).map(|api| (index, definition, api))
         }) else {
             return;
         };
@@ -116,19 +121,19 @@ impl Collector {
             return;
         }
 
-        let spelled = segments
-            .iter()
-            .map(|segment| {
-                if segment.ident.name == kw::PathRoot {
-                    ""
-                } else {
-                    segment.ident.as_str()
-                }
-            })
-            .collect::<Vec<_>>()
-            .join("::");
+        let spelled = &mut self.spelling;
+        spelled.clear();
+        for (index, segment) in segments.iter().enumerate() {
+            if index > 0 {
+                spelled.push_str("::");
+            }
 
-        if api.accepts(&spelled) {
+            if segment.ident.name != kw::PathRoot {
+                spelled.push_str(segment.ident.as_str());
+            }
+        }
+
+        if api.accepts(spelled) {
             return;
         }
 
@@ -140,54 +145,48 @@ impl Collector {
             id,
             Use {
                 api: definition,
-                spelled: Symbol::intern(&spelled),
+                spelled: Symbol::intern(spelled),
                 via_local_module: segments[..index].iter().any(local_module),
             },
         );
     }
 
-    pub(crate) fn analyze(
-        &self,
-        cx: &LateContext<'_>,
-        path: &Path,
-        source: &Source,
-        workspace: &Workspace,
-    ) -> RuleOutput {
-        let Some(catalog) = self.catalog.get() else {
+    pub(crate) fn analyze(&mut self, file: &ModuleFile, source: &Source) -> RuleOutput {
+        let Some(catalog) = self.catalog.as_ref() else {
             return RuleOutput::default();
         };
 
-        let uses = self.uses.resolved(path, &workspace.modules);
-        let accesses = uses
-            .iter()
+        let uses = self.uses.resolve(file);
+        let accesses: Vec<_> = uses
+            .into_iter()
             .filter_map(|(range, value)| {
-                let value = value.as_ref()?;
-                let (_, api) = catalog.get(cx, value.api)?;
+                let value = value?;
+                let api = catalog.get(value.api)?;
                 Some(Access {
-                    range: *range,
-                    spelled: value.spelled.as_str(),
+                    range,
+                    spelled: value.spelled,
                     api,
                     via_local_module: value.via_local_module,
                 })
             })
             .collect();
 
-        let derives = self.derives.resolved(path, &workspace.modules);
+        if accesses.is_empty() {
+            return RuleOutput::default();
+        }
+
+        let derives = self.derives.resolve(file);
         let mut type_imports = HashMap::default();
-        for fact in self.type_imports.file(path, &workspace.modules) {
+        for fact in self.type_imports.take(file) {
             *type_imports.entry(fact.range).or_insert(false) |= fact.value;
         }
 
-        let local_module_segments: HashSet<_> = self
-            .local_module_segments
-            .file(path, &workspace.modules)
-            .map(|fact| fact.range)
-            .collect();
+        let local_module_segments: HashSet<_> = self.local_module_segments.take(file).map(|fact| fact.range).collect();
 
         analysis::analyze(
             source.parsed.syntax(),
             accesses,
-            &|node| attributes::protected(node, &|range| derives.get(&range).copied().flatten()),
+            &|range| derives.get(&range).copied().flatten(),
             &|range| type_imports.get(&range).copied(),
             &|range| local_module_segments.contains(&range),
         )

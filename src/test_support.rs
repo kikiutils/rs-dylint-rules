@@ -26,12 +26,7 @@ pub(crate) fn name_ref(source: &str, name: &str) -> SyntaxNode {
 }
 
 pub(crate) fn apply(source: &str, output: &RuleOutput) -> String {
-    let mut edits: Vec<_> = output
-        .issues
-        .iter()
-        .filter_map(|issue| issue.fix.as_ref())
-        .flatten()
-        .collect();
+    let mut edits: Vec<_> = output.issues.iter().filter_map(|issue| issue.fix.as_ref()).collect();
 
     edits.sort_by_key(|edit| std::cmp::Reverse(edit.range.start()));
     let mut fixed = source.to_owned();

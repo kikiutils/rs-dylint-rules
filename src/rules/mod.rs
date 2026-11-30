@@ -1,95 +1,71 @@
-use pathkit::Path;
 use rustc_hir as hir;
-use rustc_lint::LateContext;
-use rustc_lint_defs::Lint;
-use strum::VariantArray;
+use rustc_lint::{
+    LateContext,
+    LateLintPass,
+};
+use rustc_span::def_id::LocalModId;
 
 mod import_module_order;
 mod qualified_apis;
 mod statement_padding;
 
+use self::{
+    import_module_order::KIKI_IMPORT_MODULE_ORDER,
+    qualified_apis::KIKI_QUALIFIED_APIS,
+    statement_padding::KIKI_STATEMENT_PADDING,
+};
 use crate::{
-    diagnostic::RuleOutput,
     source::Source,
     workspace::Workspace,
 };
 
-// The order only sets diagnostic order and which overlapping fix applies first;
-// `cargo fix` reruns until stable, so it never changes the final result.
-#[derive(Clone, Copy, VariantArray)]
-pub(crate) enum Rule {
-    QualifiedApis,
-    ImportModuleOrder,
-    StatementPadding,
-}
-
 #[derive(Default)]
-pub(crate) struct Collectors {
+pub(crate) struct KikiRules {
+    workspace: Workspace,
     qualified_apis: qualified_apis::collect::Collector,
     import_module_order: import_module_order::collect::Collector,
 }
 
-impl Collectors {
-    pub(crate) fn check_item<'tcx>(
-        &mut self,
-        cx: &LateContext<'tcx>,
-        workspace: &mut Workspace,
-        item: &'tcx hir::Item<'tcx>,
-    ) {
-        self.qualified_apis.check_item(cx, workspace, item);
-        self.import_module_order.check_item(cx, workspace, item);
+rustc_lint_defs::impl_lint_pass!(KikiRules => [KIKI_QUALIFIED_APIS, KIKI_IMPORT_MODULE_ORDER, KIKI_STATEMENT_PADDING]);
+
+impl<'tcx> LateLintPass<'tcx> for KikiRules {
+    fn check_mod(&mut self, cx: &LateContext<'tcx>, module: &'tcx hir::Mod<'tcx>, id: LocalModId) {
+        self.workspace.module(cx, module.spans.inner_span, id);
     }
 
-    pub(crate) fn check_path<'tcx>(
-        &mut self,
-        cx: &LateContext<'tcx>,
-        workspace: &mut Workspace,
-        path: &hir::Path<'tcx>,
-        id: hir::HirId,
-    ) {
-        self.qualified_apis.check_path(cx, workspace, path, id);
+    fn check_item(&mut self, cx: &LateContext<'tcx>, item: &'tcx hir::Item<'tcx>) {
+        self.qualified_apis.check_item(cx, &mut self.workspace, item);
+        self.import_module_order.check_item(cx, &mut self.workspace, item);
     }
-}
 
-impl Rule {
-    pub(crate) fn lint(self) -> &'static Lint {
-        match self {
-            Self::QualifiedApis => qualified_apis::KIKI_QUALIFIED_APIS,
-            Self::ImportModuleOrder => import_module_order::KIKI_IMPORT_MODULE_ORDER,
-            Self::StatementPadding => statement_padding::KIKI_STATEMENT_PADDING,
+    fn check_path(&mut self, cx: &LateContext<'tcx>, path: &hir::Path<'tcx>, id: hir::HirId) {
+        self.qualified_apis.check_path(cx, &mut self.workspace, path, id);
+    }
+
+    fn check_crate_post(&mut self, cx: &LateContext<'tcx>) {
+        for (path, file) in self.workspace.module_files() {
+            let Some(source) = Source::load(cx, path, file.anchor) else {
+                continue;
+            };
+
+            let can_fix = file.can_fix();
+            self.qualified_apis.analyze(file, &source).emit(
+                cx,
+                &source,
+                KIKI_QUALIFIED_APIS,
+                "write the full API path",
+                can_fix,
+            );
+
+            self.import_module_order.analyze(file, &source).emit(
+                cx,
+                &source,
+                KIKI_IMPORT_MODULE_ORDER,
+                "reorder import/module sections",
+                can_fix,
+            );
+
+            statement_padding::analyze(&source).emit(cx, &source, KIKI_STATEMENT_PADDING, "add a blank line", true);
         }
     }
-
-    // Semantic rules rely on compiler facts, so a source shared by several modules
-    // cannot be fixed for one module without affecting the others.
-    pub(crate) fn is_semantic(self) -> bool {
-        !matches!(self, Self::StatementPadding)
-    }
-
-    pub(crate) fn help(self) -> &'static str {
-        match self {
-            Self::QualifiedApis => "write the full API path",
-            Self::ImportModuleOrder => "reorder import/module sections",
-            Self::StatementPadding => "add a blank line",
-        }
-    }
-
-    pub(crate) fn analyze(
-        self,
-        collectors: &Collectors,
-        cx: &LateContext<'_>,
-        path: &Path,
-        source: &Source,
-        workspace: &Workspace,
-    ) -> RuleOutput {
-        match self {
-            Self::QualifiedApis => collectors.qualified_apis.analyze(cx, path, source, workspace),
-            Self::ImportModuleOrder => collectors.import_module_order.analyze(path, source, workspace),
-            Self::StatementPadding => statement_padding::analyze(source),
-        }
-    }
-}
-
-pub(crate) fn lints() -> rustc_lint_defs::LintVec {
-    Rule::VARIANTS.iter().map(|rule| rule.lint()).collect()
 }
