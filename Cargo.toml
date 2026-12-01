@@ -157,8 +157,8 @@ full = []
 anyhow = "1.0.105"
 dylint_linting = "6.4.0"
 foldhash = "0.2.0"
-pathkit = "4.0.3"
-ra_ap_syntax = "0.0.364"
+pathkit = "4.0.4"
+ra_ap_syntax = "0.0.369"
 
 # -----------------------------------------------------------------------------
 # OS / family-specific dependencies
