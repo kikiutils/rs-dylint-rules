@@ -4,21 +4,15 @@ version = "0.1.0"
 edition = "2024"
 rust-version = "1.99"
 
-description = "Kiki's Dylint rules for Rust source organization."
+description = "kiki-karni's Dylint rules for Rust source organization."
 # documentation = "https://docs.rs/crate-name"
 # homepage = ""
 license = "MIT"
 # readme = "./README.md"
 repository = "https://github.com/kikiutils/rs-dylint-rules"
 
-categories = ["development-tools", "command-line-utilities"]
-keywords = [
-  "rust",
-  "lint",
-  "linter",
-  "style",
-  "code-quality"
-]
+# categories = []
+# keywords = []
 
 include = [
   "/LICENSE*",
@@ -31,7 +25,7 @@ include = [
 ]
 
 # Prevent accidental publishing for private/internal crates.
-# publish = false
+publish = false
 
 # Only needed when using native linking / sys crates.
 # links = "native-library-name"
