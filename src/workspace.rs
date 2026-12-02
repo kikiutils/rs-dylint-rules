@@ -11,7 +11,6 @@ use foldhash::{
 };
 use pathkit::{
     Path,
-    path,
     sync_fs_ops::SyncFsOps,
 };
 use ra_ap_syntax::TextRange;
@@ -63,8 +62,9 @@ impl Workspace {
         }
 
         let map = cx.sess().source_map();
-        let file = map.lookup_source_file(span.lo());
-        if !file.contains(span.hi()) {
+        let data = span.data();
+        let file = map.lookup_source_file(data.lo);
+        if !file.contains(data.hi) {
             return None;
         }
 
@@ -72,10 +72,10 @@ impl Workspace {
             let FileName::Real(name) = &file.name else { return None };
             let root = self
                 .root
-                .get_or_init(|| path!(map.working_dir().local_path()?).canonicalize_sync().ok())
+                .get_or_init(|| map.working_dir().local_path()?.canonicalize_sync().ok())
                 .as_ref()?;
 
-            let path = path!(name.local_path()?).canonicalize_sync().ok()?;
+            let path = name.local_path()?.canonicalize_sync().ok()?;
             if !path.starts_with(root) {
                 return None;
             }
@@ -96,8 +96,8 @@ impl Workspace {
         Some((
             id,
             TextRange::new(
-                file.original_relative_byte_pos(span.lo()).0.into(),
-                file.original_relative_byte_pos(span.hi()).0.into(),
+                file.original_relative_byte_pos(data.lo).0.into(),
+                file.original_relative_byte_pos(data.hi).0.into(),
             ),
         ))
     }
