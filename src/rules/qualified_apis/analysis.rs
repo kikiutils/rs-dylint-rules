@@ -2,7 +2,6 @@ use std::iter::successors;
 
 use ra_ap_syntax::{
     AstNode,
-    NodeOrToken,
     SyntaxKind,
     SyntaxNode,
     SyntaxToken,
@@ -85,13 +84,13 @@ pub(super) fn analyze(
 
 // Generated code can reuse a span for other tokens.
 fn matching_node(root: &SyntaxNode, range: TextRange, spelled: &str) -> Option<(SyntaxNode, bool)> {
-    let (node, first) = match root.covering_element(range) {
-        NodeOrToken::Node(node) => {
-            let first = node.token_at_offset(range.start()).right_biased();
-            (node, first)
-        },
-        NodeOrToken::Token(token) => (token.parent()?, Some(token)),
-    };
+    let covering = root.covering_element(range);
+    let node = covering.ancestors().next()?;
+    let first = covering.into_token().or_else(|| {
+        // A one-byte lookup uses Rowan's index even in macro arguments with thousands of siblings.
+        let start = TextRange::at(range.start(), range.len().min(1.into()));
+        node.covering_element(start).into_token()
+    });
 
     let mut expected = spelled;
     let mut commented = false;

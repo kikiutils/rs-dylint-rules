@@ -1,9 +1,11 @@
+use std::cell::LazyCell;
+
+use ra_ap_syntax::AstNode;
 use rustc_hir as hir;
 use rustc_lint::{
     LateContext,
     LateLintPass,
 };
-use rustc_lint_defs::LintId;
 use rustc_span::def_id::LocalModId;
 
 mod import_module_order;
@@ -16,6 +18,7 @@ use self::{
     statement_padding::KIKI_STATEMENT_PADDING,
 };
 use crate::{
+    diagnostic::Issue,
     source::Source,
     workspace::Workspace,
 };
@@ -44,46 +47,26 @@ impl<'tcx> LateLintPass<'tcx> for KikiRules {
     }
 
     fn check_crate_post(&mut self, cx: &LateContext<'tcx>) {
-        let skippable = cx.tcx.skippable_lints(());
-        // rustc can include allowed lints in its future-incompatibility test report.
-        let enabled =
-            |lint| cx.tcx.sess.opts.unstable_opts.future_incompat_test || !skippable.contains(&LintId::of(lint));
-
-        let mut qualified_apis = enabled(KIKI_QUALIFIED_APIS).then_some(std::mem::take(&mut self.qualified_apis));
-        let mut import_order =
-            enabled(KIKI_IMPORT_MODULE_ORDER).then_some(std::mem::take(&mut self.import_module_order));
-
-        let padding = enabled(KIKI_STATEMENT_PADDING);
-
         for (path, file) in self.workspace.module_files() {
-            let Some(source) = Source::load(cx, path, file.anchor) else {
+            let Ok(source) = Source::load(cx, path, file.anchor).inspect_err(|error| {
+                cx.tcx.sess.dcx().span_warn(file.anchor, format!("{error:#}"));
+            }) else {
                 continue;
             };
 
-            let can_fix = file.allows_semantic_fixes();
-            if let Some(collector) = &mut qualified_apis {
-                collector.analyze(file, &source, |issue| {
-                    issue.emit(cx, &source, KIKI_QUALIFIED_APIS, "write the full API path", can_fix);
-                });
-            }
+            let can_fix = LazyCell::new(|| file.allows_semantic_fixes());
+            let emit = |issue: Issue, lint, help| issue.emit(cx, &source, lint, help, *can_fix);
+            self.qualified_apis.analyze(file, &source, |issue| {
+                emit(issue, KIKI_QUALIFIED_APIS, "write the full API path");
+            });
 
-            if let Some(collector) = &mut import_order {
-                collector.analyze(file, &source, |issue| {
-                    issue.emit(
-                        cx,
-                        &source,
-                        KIKI_IMPORT_MODULE_ORDER,
-                        "reorder import/module sections",
-                        can_fix,
-                    );
-                });
-            }
+            self.import_module_order.analyze(file, &source, |issue| {
+                emit(issue, KIKI_IMPORT_MODULE_ORDER, "reorder import/module sections");
+            });
 
-            if padding {
-                statement_padding::analyze(&source, |issue| {
-                    issue.emit(cx, &source, KIKI_STATEMENT_PADDING, "add a blank line", true);
-                });
-            }
+            statement_padding::analyze(source.parsed.syntax(), &source.text, |issue| {
+                issue.emit(cx, &source, KIKI_STATEMENT_PADDING, "add a blank line", true);
+            });
         }
     }
 }

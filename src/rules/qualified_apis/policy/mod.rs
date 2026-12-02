@@ -1,5 +1,3 @@
-use std::collections::hash_map::Entry;
-
 use foldhash::HashMap;
 use rustc_hir::def::{
     DefKind,
@@ -21,27 +19,38 @@ mod families;
 use self::families::{
     FAMILIES,
     Family,
+    Members,
+    Route,
 };
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct Api {
-    module: &'static str,
+    route: &'static Route,
     name: Symbol,
-    accepted_module_suffix: Option<&'static str>,
     pub(super) can_suggest_root: bool,
 }
 
 impl Api {
+    const STANDARD_RESULT: Self = Self {
+        route: &Route {
+            module: "anyhow",
+            suffix: None,
+            priority: 0,
+        },
+        name: sym::Result,
+        can_suggest_root: true,
+    };
+
     pub(super) fn root(&self) -> &'static str {
-        self.module.split_once("::").map_or(self.module, |(root, _)| root)
+        self.route.root()
     }
 
     pub(super) fn full(&self) -> String {
-        format!("{}::{}", self.module, self.name)
+        format!("{}::{}", self.route.module, self.name)
     }
 
     pub(super) fn accepts(&self, mut from_end: impl Iterator<Item = Symbol>) -> bool {
-        self.accepted_module_suffix.is_some_and(|suffix| {
+        self.route.suffix.is_some_and(|suffix| {
             from_end.next() == Some(self.name)
                 && suffix
                     .rsplit("::")
@@ -50,9 +59,9 @@ impl Api {
     }
 
     pub(super) fn message(&self) -> String {
-        let module = self.module;
+        let module = self.route.module;
         let name = self.name.as_str();
-        match self.accepted_module_suffix {
+        match self.route.suffix {
             None => format!("use `{module}::{name}` instead of the standard `Result`"),
             Some(suffix) if suffix == module => format!("write this API as `{module}::{name}`"),
             Some(suffix) => format!("write this API as `{suffix}::{name}` or `{module}::{name}`"),
@@ -63,62 +72,68 @@ impl Api {
 #[derive(Default)]
 pub(super) struct Catalog {
     apis: HashMap<DefId, Selection>,
+    owned: HashMap<CrateNum, Vec<&'static Family>>,
 }
 
-struct Selection {
-    priority: u8,
-    api: Option<Api>,
+enum Selection {
+    Resolved(Api),
+    Ambiguous(u8),
 }
 
 impl Catalog {
-    pub(super) fn build(cx: &LateContext<'_>) -> Self {
+    pub(super) fn build(cx: &LateContext<'_>, standard_result: Option<DefId>) -> Self {
         let mut catalog = Self::default();
         for &krate in cx.tcx.crates(()) {
             let name = cx.tcx.crate_name(krate);
-            // Users can add a missing dependency, but a fix must respect a crate's choice of no_std.
-            let can_suggest_root =
-                name != sym::std || matches!(cx.tcx.extern_crate(krate), Some(entry) if entry.is_direct());
-
             let name = name.as_str();
-            for family in FAMILIES.iter().filter(|family| family.krate() == name) {
-                catalog.family(cx, krate, family, can_suggest_root);
+            for family in FAMILIES.iter().filter(|family| family.route.root() == name) {
+                if matches!(family.members, Members::Owned { .. }) {
+                    catalog.owned.entry(krate).or_default().push(family);
+                } else {
+                    catalog.family(cx, krate, family);
+                }
             }
         }
 
-        catalog.standard_result(cx);
+        if let Some(definition) = standard_result {
+            catalog.select(definition, Api::STANDARD_RESULT);
+        }
+
         catalog
     }
 
     pub(super) fn get(&self, definition: DefId) -> Option<&Api> {
-        self.apis.get(&definition)?.api.as_ref()
+        match self.apis.get(&definition)? {
+            Selection::Resolved(api) => Some(api),
+            Selection::Ambiguous(_) => None,
+        }
     }
 
-    fn standard_result(&mut self, cx: &LateContext<'_>) {
-        let Some(definition) = cx.tcx.get_diagnostic_item(sym::Result) else {
-            return;
-        };
+    pub(super) fn lookup(&mut self, cx: &LateContext<'_>, definition: DefId) -> Option<&Api> {
+        // These families cannot change the policy of a definition owned by another crate.
+        if let Some(families) = self.owned.remove(&definition.krate) {
+            for family in families {
+                self.family(cx, definition.krate, family);
+            }
+        }
 
-        let api = Api {
-            module: "anyhow",
-            name: sym::Result,
-            accepted_module_suffix: None,
-            can_suggest_root: true,
-        };
-
-        self.select(definition, api, 0);
+        self.get(definition)
     }
 
-    fn family(&mut self, cx: &LateContext<'_>, krate: CrateNum, family: &'static Family, can_suggest_root: bool) {
+    fn family(&mut self, cx: &LateContext<'_>, krate: CrateNum, family: &'static Family) {
         let root = DefId {
             krate,
             index: CRATE_DEF_INDEX,
         };
 
-        let Some(module) = resolve(cx, root, family.module) else {
+        let Some(module) = resolve(cx, root, family.route.module) else {
             return;
         };
 
-        let accepted_module_suffix = Some(family.spelling());
+        // Users can add a missing dependency, but a fix must respect a crate's choice of no_std.
+        let can_suggest_root = cx.tcx.crate_name(krate) != sym::std
+            || matches!(cx.tcx.extern_crate(krate), Some(entry) if entry.is_direct());
+
         for child in cx.tcx.module_children(module) {
             let Res::Def(kind, definition) = child.res else {
                 continue;
@@ -130,36 +145,32 @@ impl Catalog {
             }
 
             let api = Api {
-                module: family.module,
+                route: &family.route,
                 name,
-                accepted_module_suffix,
                 can_suggest_root,
             };
 
-            self.select(definition, api, family.priority);
+            self.select(definition, api);
         }
     }
 
-    fn select(&mut self, definition: DefId, api: Api, priority: u8) {
-        let candidate = Selection {
-            priority,
-            api: Some(api),
-        };
+    fn select(&mut self, definition: DefId, api: Api) {
+        self.apis
+            .entry(definition)
+            .and_modify(|selected| {
+                let priority = match selected {
+                    Selection::Resolved(previous) if *previous == api => return,
+                    Selection::Resolved(previous) => previous.route.priority,
+                    Selection::Ambiguous(priority) => *priority,
+                };
 
-        match self.apis.entry(definition) {
-            Entry::Vacant(entry) => {
-                entry.insert(candidate);
-            },
-            Entry::Occupied(mut entry) => {
-                let selected = entry.get_mut();
-                if priority < selected.priority {
-                    *selected = candidate;
-                } else if priority == selected.priority && selected.api != candidate.api {
-                    // Ambiguous policies must never depend on family iteration order.
-                    selected.api = None;
+                if api.route.priority < priority {
+                    *selected = Selection::Resolved(api);
+                } else if api.route.priority == priority {
+                    *selected = Selection::Ambiguous(priority);
                 }
-            },
-        }
+            })
+            .or_insert(Selection::Resolved(api));
     }
 }
 
@@ -197,9 +208,12 @@ mod tests {
 
     fn api(module: &'static str) -> Api {
         Api {
-            module,
+            route: &FAMILIES
+                .iter()
+                .find(|family| family.route.module == module)
+                .expect("test policy")
+                .route,
             name: sym::forget,
-            accepted_module_suffix: Some("mem"),
             can_suggest_root: true,
         }
     }
@@ -207,14 +221,14 @@ mod tests {
     #[test]
     fn priority_decides_the_route_regardless_of_insertion_order() {
         for reversed in [false, true] {
-            let mut entries = [(api("std::mem"), 0), (api("core::mem"), 1)];
+            let mut entries = [api("std::mem"), api("core::mem")];
             if reversed {
                 entries.reverse();
             }
 
             let mut catalog = Catalog::default();
-            for (api, priority) in entries {
-                catalog.select(DEFINITION, api, priority);
+            for api in entries {
+                catalog.select(DEFINITION, api);
             }
 
             assert_eq!(catalog.get(DEFINITION), Some(&api("std::mem")));
@@ -224,8 +238,8 @@ mod tests {
     #[test]
     fn conflicting_policies_of_equal_priority_manage_nothing() {
         let mut catalog = Catalog::default();
-        catalog.select(DEFINITION, api("std::one::mem"), 0);
-        catalog.select(DEFINITION, api("std::two::mem"), 0);
+        catalog.select(DEFINITION, api("std::mem"));
+        catalog.select(DEFINITION, api("std::ptr"));
         assert!(catalog.get(DEFINITION).is_none());
     }
 

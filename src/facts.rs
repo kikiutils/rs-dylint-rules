@@ -43,22 +43,6 @@ impl<T> Facts<T> {
         });
     }
 
-    // A range observed with conflicting values remains present with no resolved value.
-    pub(crate) fn take_resolved(&mut self, file: &ModuleFile) -> HashMap<TextRange, Option<T>>
-    where
-        T: Copy + Eq,
-    {
-        let mut values = HashMap::default();
-        for fact in self.take(file) {
-            let value = values.entry(fact.range).or_insert(Some(fact.value));
-            if *value != Some(fact.value) {
-                *value = None;
-            }
-        }
-
-        values
-    }
-
     pub(crate) fn take(&mut self, file: &ModuleFile) -> impl Iterator<Item = Fact<T>> {
         self.files
             .remove(&file.id)
@@ -66,4 +50,17 @@ impl<T> Facts<T> {
             .into_iter()
             .filter(move |fact| file.contains(fact.module))
     }
+}
+
+// A range observed with conflicting values remains present with no resolved value.
+pub(crate) fn resolved<T: Copy + Eq>(facts: impl Iterator<Item = Fact<T>>) -> HashMap<TextRange, Option<T>> {
+    let mut values = HashMap::default();
+    for fact in facts {
+        let value = values.entry(fact.range).or_insert(Some(fact.value));
+        if *value != Some(fact.value) {
+            *value = None;
+        }
+    }
+
+    values
 }

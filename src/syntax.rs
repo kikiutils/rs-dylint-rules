@@ -5,6 +5,10 @@ use ra_ap_syntax::{
     ast,
 };
 
+pub(crate) fn has_child(node: &SyntaxNode, kind: SyntaxKind) -> bool {
+    node.green().children().any(|child| child.kind().0 == u16::from(kind))
+}
+
 pub(crate) fn is_scope(node: &SyntaxNode) -> bool {
     matches!(
         node.kind(),
@@ -94,10 +98,11 @@ pub(crate) fn protected_by_attributes(safe: impl Fn(ast::Meta, &ast::Attr) -> bo
         for (depth, node) in ancestors.iter().rev().enumerate() {
             if checked.get(depth).is_none_or(|(previous, _)| previous != node) {
                 checked.truncate(depth);
-                let protected = node
-                    .children()
-                    .filter_map(ast::Attr::cast)
-                    .any(|attr| !attr.meta().is_some_and(|meta| safe(meta, &attr)));
+                let protected = has_child(node, SyntaxKind::ATTR)
+                    && node
+                        .children()
+                        .filter_map(ast::Attr::cast)
+                        .any(|attr| !attr.meta().is_some_and(|meta| safe(meta, &attr)));
 
                 checked.push((node.clone(), protected));
             }

@@ -1,4 +1,7 @@
-use std::iter::once;
+use std::{
+    cell::OnceCell,
+    iter::once,
+};
 
 use foldhash::HashMap;
 use ra_ap_syntax::AstNode;
@@ -15,6 +18,7 @@ use rustc_span::{
     Symbol,
     def_id::DefId,
     kw,
+    sym,
 };
 
 use super::{
@@ -27,7 +31,10 @@ use super::{
 };
 use crate::{
     diagnostic::Issue,
-    facts::Facts,
+    facts::{
+        self,
+        Facts,
+    },
     source::Source,
     workspace::{
         ModuleFile,
@@ -51,6 +58,7 @@ struct ImportSegment {
 
 #[derive(Default)]
 pub(crate) struct Collector {
+    standard_result: OnceCell<Option<DefId>>,
     catalog: Option<Catalog>,
     spelling: String,
     uses: Facts<Use>,
@@ -78,8 +86,7 @@ impl Collector {
         }
 
         // rustc visits each namespace bound by an import separately, including nested use trees.
-        if matches!(cx.tcx.hir_owner_node(id.owner), hir::OwnerNode::Item(item) if matches!(item.kind, hir::ItemKind::Use(..)))
-        {
+        if cx.tcx.def_kind(id.owner) == DefKind::Use {
             if let Some((last, prefix)) = path.segments.split_last() {
                 // The prefix of a nested use tree is a separate HIR path.
                 let binding = (last, Some(path.res.ns() == Some(Namespace::TypeNS)));
@@ -99,9 +106,13 @@ impl Collector {
             return;
         }
 
-        let catalog = self.catalog.get_or_insert_with(|| Catalog::build(cx));
+        // Keep rustc's duplicate diagnostic-item check at the first non-import path.
+        let result = *self
+            .standard_result
+            .get_or_init(|| cx.tcx.get_diagnostic_item(sym::Result));
+
         let last = path.segments.len().saturating_sub(1);
-        let Some((index, definition, api)) = path.segments.iter().enumerate().find_map(|(index, segment)| {
+        let Some((index, definition, accepted)) = path.segments.iter().enumerate().find_map(|(index, segment)| {
             // rustc records segment resolutions only for modules and for a type followed
             // by an associated item, so a resolved final segment has none of its own.
             let resolution = if index == last { path.res } else { segment.res };
@@ -116,16 +127,25 @@ impl Collector {
                 definition
             };
 
-            catalog.get(definition).map(|api| (index, definition, api))
+            // External dependencies cannot re-export this crate's definitions; the
+            // diagnostic Result is the only policy that can select a local item.
+            if (definition.is_local() || kind == DefKind::Mod) && Some(definition) != result {
+                return None;
+            }
+
+            let catalog = self.catalog.get_or_insert_with(|| Catalog::build(cx, result));
+            let api = catalog.lookup(cx, definition)?;
+            let from_end = path.segments[..=index].iter().rev().map(|segment| segment.ident.name);
+            Some((index, definition, api.accepts(from_end)))
         }) else {
             return;
         };
 
-        let segments = &path.segments[..=index];
-        if api.accepts(segments.iter().rev().map(|segment| segment.ident.name)) {
+        if accepted {
             return;
         }
 
+        let segments = &path.segments[..=index];
         let spelled = &mut self.spelling;
         spelled.clear();
         for (index, segment) in segments.iter().enumerate() {
@@ -159,11 +179,13 @@ impl Collector {
     }
 
     pub(crate) fn analyze(&mut self, file: &ModuleFile, source: &Source, report: impl FnMut(Issue)) {
+        let derives = self.derives.take(file);
+        let segments = self.import_segments.take(file);
         let Some(catalog) = self.catalog.as_ref() else {
             return;
         };
 
-        let uses = self.uses.take_resolved(file);
+        let uses = facts::resolved(self.uses.take(file));
         let accesses: Vec<_> = uses
             .into_iter()
             .filter_map(|(range, value)| {
@@ -182,9 +204,9 @@ impl Collector {
             return;
         }
 
-        let derives = self.derives.take_resolved(file);
+        let derives = facts::resolved(derives);
         let mut import_segments = HashMap::<_, ImportSegment>::default();
-        for fact in self.import_segments.take(file) {
+        for fact in segments {
             let segment = import_segments.entry(fact.range).or_default();
             segment.type_import = segment.type_import.max(fact.value.type_import);
             segment.local_module |= fact.value.local_module;

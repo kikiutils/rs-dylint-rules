@@ -26,17 +26,7 @@ pub(crate) struct Source {
 }
 
 impl Source {
-    pub(crate) fn load(cx: &LateContext<'_>, path: &Path, anchor: Span) -> Option<Self> {
-        match Self::read(cx, path, anchor) {
-            Ok(source) => Some(source),
-            Err(error) => {
-                cx.sess().dcx().span_warn(anchor, format!("{error:#}"));
-                None
-            },
-        }
-    }
-
-    fn read(cx: &LateContext<'_>, path: &Path, anchor: Span) -> anyhow::Result<Self> {
+    pub(crate) fn load(cx: &LateContext<'_>, path: &Path, anchor: Span) -> anyhow::Result<Self> {
         let file = cx.sess().source_map().lookup_source_file(anchor.lo());
         let disk = path
             .read_to_string_sync()

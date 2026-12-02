@@ -13,27 +13,33 @@ use crate::{
         Edit,
         Issue,
     },
-    source::Source,
+    syntax,
 };
 
 rustc_lint_defs::declare_lint! { pub KIKI_STATEMENT_PADDING, Warn, "separate multi-line statements and adjacent items with blank lines" }
 
 // Purely syntactic: the whole module source, including cfg-disabled code.
-pub(super) fn analyze(source: &Source, report: impl FnMut(Issue)) {
-    analyze_syntax(source.parsed.syntax(), &source.text, report);
-}
-
-fn analyze_syntax(root: &SyntaxNode, source: &str, mut report: impl FnMut(Issue)) {
-    for scope in root.descendants().filter(|node| {
+pub(super) fn analyze(root: &SyntaxNode, source: &str, mut report: impl FnMut(Issue)) {
+    // Each nested list opens with a brace. Jump past whole literals and comments
+    // so their contents cannot become scopes.
+    let mut offset = 0;
+    let lists = std::iter::from_fn(|| {
+        let start = offset + source[offset..].find('{')?;
+        let range = TextRange::at(TextSize::of(&source[..start]), 1.into());
+        let token = root.covering_element(range).into_token()?;
+        offset = token.text_range().end().into();
+        Some(token)
+    })
+    .filter(|token| token.kind() == SyntaxKind::L_CURLY)
+    .filter_map(|token| token.parent())
+    .filter(|scope| {
         matches!(
-            node.kind(),
-            SyntaxKind::SOURCE_FILE
-                | SyntaxKind::ITEM_LIST
-                | SyntaxKind::ASSOC_ITEM_LIST
-                | SyntaxKind::EXTERN_ITEM_LIST
-                | SyntaxKind::STMT_LIST
+            scope.kind(),
+            SyntaxKind::ITEM_LIST | SyntaxKind::ASSOC_ITEM_LIST | SyntaxKind::EXTERN_ITEM_LIST | SyntaxKind::STMT_LIST
         )
-    }) {
+    });
+
+    for scope in std::iter::once(root.clone()).chain(lists) {
         let mut current = None;
 
         for next in scope.children() {
@@ -117,6 +123,11 @@ fn padding_whitespace(node: &SyntaxNode) -> Option<(SyntaxToken, usize)> {
 // Attributes and comments belong to the element that follows them, so they do
 // not make a single-line element multi-line.
 fn is_multiline(source: &str, node: &SyntaxNode) -> bool {
+    let range = node.text_range();
+    let Some((before, _)) = source[range].rsplit_once('\n') else {
+        return false;
+    };
+
     // Expression-statement attributes are stored on the expression itself.
     let expression = ast::ExprStmt::cast(node.clone()).and_then(|statement| statement.expr());
     let content = expression.as_ref().map_or(node, AstNode::syntax);
@@ -130,13 +141,13 @@ fn is_multiline(source: &str, node: &SyntaxNode) -> bool {
         })
         .map_or(content.text_range().start(), |element| element.text_range().start());
 
-    source[TextRange::new(start, node.text_range().end())].contains('\n')
+    start <= range.start() + TextSize::of(before)
 }
 
 fn is_padding_element(node: &SyntaxNode) -> bool {
     match node.kind() {
         SyntaxKind::ATTR | SyntaxKind::DOC_COMMENT | SyntaxKind::USE | SyntaxKind::EXTERN_CRATE => false,
-        SyntaxKind::MODULE => node.children().any(|child| child.kind() == SyntaxKind::ITEM_LIST),
+        SyntaxKind::MODULE => syntax::has_child(node, SyntaxKind::ITEM_LIST),
         _ => true,
     }
 }
@@ -169,7 +180,7 @@ mod tests {
 
     fn check(source: &str) -> Vec<Issue> {
         let root = parse(source);
-        collect(|report| super::analyze_syntax(&root, source, report))
+        collect(|report| super::analyze(&root, source, report))
     }
 
     #[test]

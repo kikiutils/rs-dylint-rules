@@ -1,7 +1,6 @@
 use ra_ap_syntax::{
     AstNode,
     SyntaxNode,
-    WalkEvent,
     ast::{
         self,
         HasAttrs,
@@ -28,23 +27,15 @@ pub(super) struct Entry {
 }
 
 pub(super) fn analyze(
-    root: &SyntaxNode,
+    scopes: impl IntoIterator<Item = SyntaxNode>,
     source: &str,
     resolve: &impl Fn(&ast::PathSegment) -> Option<Group>,
     is_active: &impl Fn(&SyntaxNode) -> bool,
     mut report: impl FnMut(Issue),
 ) {
     let mut protected = syntax::protected_by_attributes(|meta, _| syntax::inert_meta(meta));
-    let mut walk = root.preorder();
-    while let Some(event) = walk.next() {
-        if let WalkEvent::Enter(node) = event {
-            // The collector marks every ancestor of an active declaration.
-            if !is_active(&node) {
-                walk.skip_subtree();
-            } else if syntax::is_scope(&node) {
-                check_scope(&node, source, resolve, is_active, &mut protected, &mut report);
-            }
-        }
+    for scope in scopes {
+        check_scope(&scope, source, resolve, is_active, &mut protected, &mut report);
     }
 }
 
@@ -104,7 +95,7 @@ fn check_scope(
     let fix = if has_unclassified_import || protected(scope) {
         None
     } else {
-        reorder(scope, source, &entries)
+        reorder(source, &entries)
     };
 
     let mut issue = Issue::new(first, message, fix);
@@ -201,7 +192,7 @@ mod tests {
         let root = parse(source);
         collect(|report| {
             super::analyze(
-                &root,
+                root.descendants().filter(crate::syntax::is_scope),
                 source,
                 &|segment: &ast::PathSegment| {
                     let text = segment.syntax().text();

@@ -1,5 +1,10 @@
+use std::collections::BTreeMap;
+
 use foldhash::HashSet;
-use ra_ap_syntax::AstNode;
+use ra_ap_syntax::{
+    AstNode,
+    SyntaxKind,
+};
 use rustc_hir::{
     self as hir,
     def::Res,
@@ -13,8 +18,12 @@ use super::analysis::{
 };
 use crate::{
     diagnostic::Issue,
-    facts::Facts,
+    facts::{
+        self,
+        Facts,
+    },
     source::Source,
+    syntax,
     workspace::{
         ModuleFile,
         Workspace,
@@ -77,23 +86,29 @@ impl Collector {
 
     pub(crate) fn analyze(&mut self, file: &ModuleFile, source: &Source, report: impl FnMut(Issue)) {
         let root = source.parsed.syntax();
-        let resolved = self.facts.take_resolved(file);
-        if resolved.is_empty() {
-            return;
-        }
-
+        let resolved = facts::resolved(self.facts.take(file));
         let mut active = HashSet::default();
+        let mut scopes = BTreeMap::new();
         for &range in resolved.keys() {
-            for node in root.covering_element(range).ancestors() {
-                // A recorded node's remaining ancestors are already in the set.
+            for node in root
+                .covering_element(range)
+                .ancestors()
+                .filter(|node| matches!(node.kind(), SyntaxKind::USE | SyntaxKind::MODULE))
+            {
+                let parent = node.parent();
                 if !active.insert(node) {
                     break;
+                }
+
+                if let Some(scope) = parent.filter(syntax::is_scope) {
+                    // In an item source file each nested scope has its own opening brace.
+                    scopes.insert(scope.text_range().start(), scope);
                 }
             }
         }
 
         analysis::analyze(
-            root,
+            scopes.into_values(),
             &source.text,
             &|segment| {
                 let range = segment.name_ref()?.syntax().text_range();

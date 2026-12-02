@@ -4,7 +4,6 @@ use ra_ap_syntax::{
     NodeOrToken,
     SyntaxElement,
     SyntaxKind,
-    SyntaxNode,
     TextRange,
     ast::{
         self,
@@ -18,19 +17,21 @@ use super::analysis::{
 };
 use crate::diagnostic::Edit;
 
-pub(super) fn reorder(scope: &SyntaxNode, source: &str, entries: &[Entry]) -> Option<Edit> {
+pub(super) fn reorder(source: &str, entries: &[Entry]) -> Option<Edit> {
     let first = entries.first()?;
     let last = entries.last()?;
     let range = TextRange::new(first.node.text_range().start(), last.node.text_range().end());
 
     let mut declarations = entries.iter();
-    if scope
-        .children_with_tokens()
-        .filter(|element| range.contains_range(element.text_range()))
+    if first
+        .node
+        .siblings_with_tokens(Direction::Next)
+        .take_while(|element| range.contains_range(element.text_range()))
         .any(|element| match element {
             NodeOrToken::Node(node) => {
                 declarations.next().is_none_or(|entry| entry.node != node)
-                    || node.descendants_with_tokens().any(is_barrier)
+                    || (source[node.text_range()].contains(['/', '#'])
+                        && node.descendants_with_tokens().any(is_barrier))
             },
             token @ NodeOrToken::Token(_) => is_barrier(token),
         })

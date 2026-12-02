@@ -1,12 +1,23 @@
 use rustc_hir::def::DefKind;
 use rustc_span::Symbol;
 
-pub(super) struct Family {
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct Route {
     pub(super) module: &'static str,
-    short: bool,
-    pub(super) members: Members,
+    pub(super) suffix: Option<&'static str>,
     // Lower wins when several families reach the same definition.
     pub(super) priority: u8,
+}
+
+impl Route {
+    pub(super) fn root(&self) -> &'static str {
+        self.module.split_once("::").map_or(self.module, |(root, _)| root)
+    }
+}
+
+pub(super) struct Family {
+    pub(super) route: Route,
+    pub(super) members: Members,
 }
 
 pub(super) enum Members {
@@ -36,38 +47,35 @@ impl Members {
 
 impl Family {
     const fn short(module: &'static str, members: Members) -> Self {
+        let mut start = module.len();
+        while start > 0 && module.as_bytes()[start - 1] != b':' {
+            start -= 1;
+        }
+
         Self {
-            short: true,
-            ..Self::full(module, members)
+            route: Route {
+                module,
+                suffix: Some(module.split_at(start).1),
+                priority: 0,
+            },
+            members,
         }
     }
 
     const fn full(module: &'static str, members: Members) -> Self {
         Self {
-            module,
-            short: false,
+            route: Route {
+                module,
+                suffix: Some(module),
+                priority: 0,
+            },
             members,
-            priority: 0,
         }
     }
 
     const fn fallback(mut self) -> Self {
-        self.priority = 1;
+        self.route.priority = 1;
         self
-    }
-
-    pub(super) fn krate(&self) -> &'static str {
-        self.module.split("::").next().unwrap_or_default()
-    }
-
-    pub(super) fn spelling(&self) -> &'static str {
-        if self.short
-            && let Some((_, last)) = self.module.rsplit_once("::")
-        {
-            last
-        } else {
-            self.module
-        }
     }
 }
 
