@@ -58,7 +58,7 @@ pub(super) fn analyze(root: &SyntaxNode, source: &str, mut report: impl FnMut(Is
 fn check_pair(source: &str, current: &SyntaxNode, next: &SyntaxNode) -> Option<Issue> {
     let item = ast::Item::can_cast(current.kind());
     let needs_multiline = !item || (is_const_static_or_type_alias(current) && is_const_static_or_type_alias(next));
-    if needs_multiline && !is_multiline(source, current) {
+    if needs_multiline && !has_multiline_content(source, current) {
         return None;
     }
 
@@ -101,8 +101,7 @@ fn check_pair(source: &str, current: &SyntaxNode, next: &SyntaxNode) -> Option<I
     ))
 }
 
-// Walk tokens rather than node ranges: the parser may attach a trailing comment
-// to the next item. Only whitespace outside comments can separate elements.
+// The parser may attach a trailing comment to the next item. Only whitespace tokens can separate elements.
 fn padding_whitespace(node: &SyntaxNode) -> Option<(SyntaxToken, usize)> {
     let mut token = node.last_token()?.next_token()?;
     loop {
@@ -120,9 +119,7 @@ fn padding_whitespace(node: &SyntaxNode) -> Option<(SyntaxToken, usize)> {
     }
 }
 
-// Attributes and comments belong to the element that follows them, so they do
-// not make a single-line element multi-line.
-fn is_multiline(source: &str, node: &SyntaxNode) -> bool {
+fn has_multiline_content(source: &str, node: &SyntaxNode) -> bool {
     let range = node.text_range();
     let Some((before, _)) = source[range].rsplit_once('\n') else {
         return false;
@@ -171,21 +168,33 @@ mod tests {
             Edit,
             Issue,
         },
-        test_support::{
-            apply,
-            collect,
-            parse,
-        },
+        test_support::parse,
     };
 
     fn check(source: &str) -> Vec<Issue> {
-        let root = parse(source);
-        collect(|report| super::analyze(&root, source, report))
+        let mut issues = Vec::new();
+        super::analyze(&parse(source), source, |issue| issues.push(issue));
+        issues
+    }
+
+    fn apply_fixes(source: &str) -> String {
+        let mut edits: Vec<_> = check(source).into_iter().filter_map(|issue| issue.fix).collect();
+        edits.sort_by_key(|edit| std::cmp::Reverse(edit.range.start()));
+        let mut fixed = source.to_owned();
+        for edit in edits {
+            fixed.replace_range(std::ops::Range::<usize>::from(edit.range), &edit.replacement);
+        }
+
+        fixed
     }
 
     #[test]
     fn inserts_missing_blank_lines() {
         for (source, expected) in [
+            (
+                "/* 左 { */ const TEXT: &str = r\"字 {{\";\n\nfn outer() {\n    fn a() {}\n    fn b() {}\n}\n",
+                "/* 左 { */ const TEXT: &str = r\"字 {{\";\n\nfn outer() {\n    fn a() {}\n\n    fn b() {}\n}\n",
+            ),
             (
                 "unsafe extern \"C\" {\n    fn a();\n    fn b();\n}\n",
                 "unsafe extern \"C\" {\n    fn a();\n\n    fn b();\n}\n",
@@ -251,7 +260,7 @@ mod tests {
                 "fn run() {\n    #[allow(unused)]\n    work(\n        1,\n    );\n\n    finish();\n}\n",
             ),
         ] {
-            assert_eq!(apply(source, &check(source)), expected, "{source}");
+            assert_eq!(apply_fixes(source), expected, "{source}");
             assert!(check(expected).is_empty(), "{expected}");
         }
     }

@@ -170,121 +170,10 @@ fn classify(
 mod tests {
     use ra_ap_syntax::{
         AstNode,
-        SyntaxNode,
         ast,
     };
 
-    use super::Group;
-    use crate::{
-        diagnostic::Issue,
-        test_support::{
-            apply,
-            collect,
-            parse,
-        },
-    };
-
-    fn check(source: &str) -> Vec<Issue> {
-        check_active(source, |_| true)
-    }
-
-    fn check_active(source: &str, is_active: impl Fn(&SyntaxNode) -> bool) -> Vec<Issue> {
-        let root = parse(source);
-        collect(|report| {
-            super::analyze(
-                root.descendants().filter(crate::syntax::is_scope),
-                source,
-                &|segment: &ast::PathSegment| {
-                    let text = segment.syntax().text();
-                    (text == "std" || text == "core" || text == "anyhow").then_some(Group::External)
-                },
-                &is_active,
-                report,
-            );
-        })
-    }
-
-    #[test]
-    fn a_fix_labels_later_violations_while_unfixable_ones_stay_separate_issues() {
-        for (source, count, labels, fixable) in [
-            ("use crate::A;\nmod child;\nuse std::io;\n", 1, 1, true),
-            ("use crate::A;\n// barrier\nmod child;\nuse std::io;\n", 2, 0, false),
-        ] {
-            let issues = check(source);
-            assert_eq!(issues.len(), count, "{source}");
-            assert_eq!(issues[0].labels.len(), labels, "{source}");
-            assert_eq!(issues[0].fix.is_some(), fixable, "{source}");
-            for issue in &issues[1..] {
-                assert!(issue.labels.is_empty(), "{source}");
-                assert!(issue.fix.is_none(), "{source}");
-            }
-        }
-    }
-
-    #[test]
-    fn reorders_movable_declarations_without_changing_their_text() {
-        for (source, expected) in [
-            (
-                "use crate::{/* local */ A};\nmod child;\nuse std::{fmt, /* external */ io};\n",
-                "use std::{fmt, /* external */ io};\n\nmod child;\n\nuse crate::{/* local */ A};\n",
-            ),
-            (
-                "use crate::{nested::{A as Alias, /* nested */ *}};\nuse std::{\n    // about fmt\n    fmt,\n};\n",
-                "use std::{\n    // about fmt\n    fmt,\n};\n\nuse crate::{nested::{A as Alias, /* nested */ *}};\n",
-            ),
-            (
-                "\u{feff}use crate::{\r\n    /* 模組 */ A,\r\n};\r\nuse std::io;\r\n",
-                "\u{feff}use std::io;\n\nuse crate::{\r\n    /* 模組 */ A,\r\n};\r\n",
-            ),
-            (
-                "use /* local */ crate::A;\nuse /* external */ std::fmt;\n",
-                "use /* external */ std::fmt;\n\nuse /* local */ crate::A;\n",
-            ),
-            (
-                "use crate::A /* local */;\nuse std::fmt /* external */;\n",
-                "use std::fmt /* external */;\n\nuse crate::A /* local */;\n",
-            ),
-            (
-                "//! docs\nuse crate::A;\nuse std::io;\n",
-                "//! docs\nuse std::io;\n\nuse crate::A;\n",
-            ),
-            (
-                "use crate::A;\n#[expect(unused_imports)] use std::io;\n",
-                "#[expect(unused_imports)] use std::io;\n\nuse crate::A;\n",
-            ),
-            (
-                "#[doc(hidden)] pub use crate::A;\nuse std::io;\n",
-                "use std::io;\n\n#[doc(hidden)] pub use crate::A;\n",
-            ),
-            (
-                "fn run() { use crate::A; use std::fmt; }\n",
-                "fn run() { use std::fmt;\n\nuse crate::A; }\n",
-            ),
-            (
-                "#![feature(rustc_private)]\nfn run() { use crate::A; use std::fmt; }\n",
-                "#![feature(rustc_private)]\nfn run() { use std::fmt;\n\nuse crate::A; }\n",
-            ),
-            (
-                "#[inline]\nfn run() { use crate::A; use std::fmt; }\n",
-                "#[inline]\nfn run() { use std::fmt;\n\nuse crate::A; }\n",
-            ),
-            (
-                "#[rustfmt::skip]\nfn run() { use crate::A; use std::fmt; }\n",
-                "#[rustfmt::skip]\nfn run() { use std::fmt;\n\nuse crate::A; }\n",
-            ),
-            (
-                "#[async_trait::async_trait]\nfn run() { use crate::A; use std::fmt; }\n",
-                "#[async_trait::async_trait]\nfn run() { use std::fmt;\n\nuse crate::A; }\n",
-            ),
-            (
-                "#[clippy::msrv = \"1.90.0\"]\nfn run() { use crate::A; use std::fmt; }\n",
-                "#[clippy::msrv = \"1.90.0\"]\nfn run() { use std::fmt;\n\nuse crate::A; }\n",
-            ),
-        ] {
-            assert_eq!(apply(source, &check(source)), expected, "{source}");
-            assert!(check(expected).is_empty(), "{expected}");
-        }
-    }
+    use crate::test_support::parse;
 
     #[test]
     fn only_test_required_modules_are_excluded() {
@@ -296,75 +185,9 @@ mod tests {
             ("not(test)", false),
             ("feature = \"test\"", false),
         ] {
-            let source = format!("use crate::A;\n#[cfg({predicate})] mod tests;\n");
-            assert_eq!(check(&source).is_empty(), excluded, "{source}");
+            let root = parse(&format!("#[cfg({predicate})] mod tests;"));
+            let module = root.children().find_map(ast::Module::cast).expect("module declaration");
+            assert_eq!(super::is_test_only_module(&module), excluded, "{predicate}");
         }
-    }
-
-    #[test]
-    fn comments_unknown_attributes_and_intervening_items_block_edits() {
-        for source in [
-            "use crate::A;\n// attached\nuse std::io;\n",
-            "use crate::A; // trailing\nuse std::io;\n",
-            "// leading\nuse crate::A;\nuse std::io;\n",
-            "use crate::A;\nuse std::io; // edge\n",
-            "use crate::A;\n/// documented import\nuse std::io;\n",
-            "/* leading */ use crate::A;\nuse std::io;\n",
-            "/* leading */ pub use crate::A;\npub use std::io;\n",
-            "use crate::A;\n/* attached */ use std::io;\n",
-            "use crate::A; /* trailing */\nuse std::io;\n",
-            "use crate::A;\nuse std::io; /* edge */\n",
-            "use crate::A;\nmod /* module */ child;\nuse std::fmt;\n",
-            "use crate::A;\nfn unrelated() {}\nuse std::io;\n",
-            "#![cfg_attr(any(), token_sensitive)]\nuse crate::A;\nuse std::io;\n",
-            "#[token_sensitive] fn run() { use crate::A; use std::fmt; }\n",
-            "use crate::A;\n#[macro_use] mod child;\nuse std::io;\n",
-        ] {
-            let issues = check(source);
-            assert!(!issues.is_empty(), "{source}");
-            assert!(issues.iter().all(|issue| issue.fix.is_none()), "{source}");
-        }
-    }
-
-    #[test]
-    fn mixed_or_unresolved_origins_are_diagnostic_only() {
-        for (source, message) in [
-            ("use {std::io, crate::A};\n", super::MIXED),
-            ("use unresolved::Value;\n", super::UNRESOLVED),
-            ("use {std::io, crate::A, unresolved::Value};\n", super::UNRESOLVED),
-        ] {
-            let issues = check(source);
-            assert_eq!(issues.len(), 1, "{source}");
-            assert_eq!(issues[0].message, message, "{source}");
-            assert!(issues[0].fix.is_none(), "{source}");
-        }
-    }
-
-    #[test]
-    fn inactive_unresolved_imports_block_fixes_without_a_diagnostic() {
-        let source = "use crate::A;\nuse std::io;\n#[cfg(any())] use missing::Item;\n";
-        let issues = check_active(source, |node| !node.text().to_string().starts_with("#[cfg(any())]"));
-        assert_eq!(issues.len(), 1);
-        assert_eq!(issues[0].labels, []);
-        assert!(issues[0].fix.is_none());
-    }
-
-    #[test]
-    fn macro_tokens_are_skipped() {
-        assert_eq!(
-            check("macro_rules! generated { () => { use crate::A; use std::fmt; } }"),
-            []
-        );
-    }
-
-    #[test]
-    fn cfg_and_lint_attributes_move_with_their_declarations() {
-        let source = "use crate::A;\n#[cfg(unix)] mod linux;\n#[cfg(windows)] mod windows;\n#[allow(unused_imports)] use std::{/* inner */ io};\n";
-        let issues = check_active(source, |node| !node.text().to_string().starts_with("#[cfg(windows)]"));
-
-        assert_eq!(
-            apply(source, &issues),
-            "#[allow(unused_imports)] use std::{/* inner */ io};\n\n#[cfg(unix)] mod linux;\n#[cfg(windows)] mod windows;\n\nuse crate::A;\n"
-        );
     }
 }

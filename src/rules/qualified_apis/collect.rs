@@ -120,7 +120,6 @@ impl Collector {
                 return None;
             };
 
-            // Unit and tuple struct constructors are managed as their struct.
             let definition = if matches!(kind, DefKind::Ctor(..)) {
                 cx.tcx.opt_parent(definition)?
             } else {
@@ -192,7 +191,7 @@ impl Collector {
                 let value = value?;
                 let api = catalog.get(value.api)?;
                 Some(Access {
-                    range,
+                    path_prefix_range: range,
                     spelled: value.spelled,
                     api,
                     via_local_module: value.via_local_module,

@@ -87,7 +87,7 @@ impl Catalog {
             let name = cx.tcx.crate_name(krate);
             let name = name.as_str();
             for family in FAMILIES.iter().filter(|family| family.route.root() == name) {
-                if matches!(family.members, Members::Owned { .. }) {
+                if matches!(family.members, Members::DefinedInCrate { .. }) {
                     catalog.owned.entry(krate).or_default().push(family);
                 } else {
                     catalog.family(cx, krate, family);
@@ -219,28 +219,24 @@ mod tests {
     }
 
     #[test]
-    fn priority_decides_the_route_regardless_of_insertion_order() {
-        for reversed in [false, true] {
-            let mut entries = [api("std::mem"), api("core::mem")];
-            if reversed {
-                entries.reverse();
-            }
+    fn only_a_unique_highest_priority_route_is_selected() {
+        let cases: &[(&[&str], Option<&str>)] = &[
+            (&["std::mem", "core::mem"], Some("std::mem")),
+            (&["core::mem", "std::mem"], Some("std::mem")),
+            (&["std::mem", "std::mem"], Some("std::mem")),
+            (&["std::mem", "std::ptr"], None),
+            (&["std::mem", "std::ptr", "core::mem"], None),
+            (&["core::mem", "core::ptr", "std::mem"], Some("std::mem")),
+        ];
 
+        for &(modules, expected) in cases {
             let mut catalog = Catalog::default();
-            for api in entries {
-                catalog.select(DEFINITION, api);
+            for &module in modules {
+                catalog.select(DEFINITION, api(module));
             }
 
-            assert_eq!(catalog.get(DEFINITION), Some(&api("std::mem")));
+            assert_eq!(catalog.get(DEFINITION).copied(), expected.map(api), "{modules:?}");
         }
-    }
-
-    #[test]
-    fn conflicting_policies_of_equal_priority_manage_nothing() {
-        let mut catalog = Catalog::default();
-        catalog.select(DEFINITION, api("std::mem"));
-        catalog.select(DEFINITION, api("std::ptr"));
-        assert!(catalog.get(DEFINITION).is_none());
     }
 
     #[test]

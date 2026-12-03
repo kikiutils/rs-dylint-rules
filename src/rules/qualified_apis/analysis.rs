@@ -24,8 +24,7 @@ use crate::{
 };
 
 pub(super) struct Access<'a> {
-    // From the path start to the end of the managed segment.
-    pub(super) range: TextRange,
+    pub(super) path_prefix_range: TextRange,
     pub(super) spelled: Symbol,
     pub(super) api: &'a Api,
     // A segment before the managed one names a local module, which may re-export
@@ -41,17 +40,17 @@ pub(super) fn analyze(
     local_module_segment: &impl Fn(TextRange) -> bool,
     mut report: impl FnMut(Issue),
 ) {
-    accesses.sort_by_key(|access| access.range.start());
+    accesses.sort_by_key(|access| access.path_prefix_range.start());
     let mut scopes = names::Scopes::new(
         accesses
             .iter()
-            .map(|access| (access.api.root(), first_segment(access.spelled.as_str()))),
+            .map(|access| (access.api.root(), scope_lookup_name(access.spelled.as_str()))),
     );
 
     let mut protected = syntax::protected_by_attributes(|meta, attr| attributes::safe(meta, attr, derive));
     for access in &accesses {
         let spelled = access.spelled.as_str();
-        let Some((node, commented)) = matching_node(root, access.range, spelled) else {
+        let Some((node, commented)) = matching_node(root, access.path_prefix_range, spelled) else {
             continue;
         };
 
@@ -66,16 +65,16 @@ pub(super) fn analyze(
             && !scopes.blocks_rewrite(
                 &node,
                 access.api.root(),
-                first_segment(spelled),
+                scope_lookup_name(spelled),
                 type_import,
                 local_module_segment,
             );
 
         report(Issue::new(
-            access.range,
+            access.path_prefix_range,
             access.api.message(),
             rewritable.then(|| Edit {
-                range: access.range,
+                range: access.path_prefix_range,
                 replacement: access.api.full().into(),
             }),
         ));
@@ -153,9 +152,7 @@ fn expression_macro(call: &ast::MacroCall) -> bool {
         .is_some_and(|name| EXPRESSION_MACROS.contains(&name.text()))
 }
 
-// The name the use site resolves through its own scope; `crate::`, `super::` and
-// `::` paths start elsewhere.
-fn first_segment(spelled: &str) -> Option<&str> {
+fn scope_lookup_name(spelled: &str) -> Option<&str> {
     let spelled = spelled.strip_prefix("self::").unwrap_or(spelled);
     let first = spelled.split("::").next()?;
     (!first.is_empty() && !matches!(first, "crate" | "super")).then_some(first)
@@ -198,7 +195,7 @@ mod tests {
     }
 
     #[test]
-    fn only_paths_starting_in_the_use_site_scope_have_a_first_segment() {
+    fn only_relative_paths_need_a_scope_lookup() {
         for (spelled, expected) in [
             ("Mutex", Some("Mutex")),
             ("sync::Mutex", Some("sync")),
@@ -207,7 +204,7 @@ mod tests {
             ("super::Mutex", None),
             ("::std::sync::Mutex", None),
         ] {
-            assert_eq!(super::first_segment(spelled), expected, "{spelled}");
+            assert_eq!(super::scope_lookup_name(spelled), expected, "{spelled}");
         }
     }
 }

@@ -17,19 +17,43 @@ fn fixture(source: &str, dependencies: &[&str]) -> anyhow::Result<support::Fixtu
     Ok(directory)
 }
 
-fn diagnostics(directory: &Path) -> anyhow::Result<usize> {
+fn diagnostics(directory: &Path) -> anyhow::Result<Vec<serde_json::Value>> {
     let output = support::run(directory, false, LINT)?;
     assert!(output.status.success(), "{output:?}");
-    Ok(support::diagnostics(&output, LINT).count())
+    Ok(support::diagnostics(&output, LINT).collect())
+}
+
+fn assert_fix_sites(directory: &Path, expected: &[(usize, bool)]) -> anyhow::Result<()> {
+    let mut sites = Vec::new();
+    for message in diagnostics(directory)? {
+        let primary = message["spans"]
+            .as_array()
+            .expect("diagnostic spans")
+            .iter()
+            .find(|span| span["is_primary"] == true)
+            .expect("primary span");
+
+        let line = usize::try_from(primary["line_start"].as_u64().expect("source line"))?;
+        sites.push((line, support::suggestions(&message).next().is_some()));
+    }
+
+    sites.sort_unstable();
+    assert_eq!(sites, expected);
+    Ok(())
+}
+
+fn apply_fixes(directory: &Path) -> anyhow::Result<String> {
+    let output = support::run(directory, true, LINT)?;
+    assert!(output.status.success(), "{output:?}");
+    support::source(directory)
 }
 
 fn fixed(source: &str, dependencies: &[&str], expected: usize) -> anyhow::Result<String> {
     let directory = fixture(source, dependencies)?;
-    assert_eq!(diagnostics(&directory)?, expected, "{source}");
-    let output = support::run(&directory, true, LINT)?;
-    assert!(output.status.success(), "{output:?}");
-    assert_eq!(diagnostics(&directory)?, 0, "{}", support::source(&directory)?);
-    support::source(&directory)
+    assert_eq!(diagnostics(&directory)?.len(), expected, "{source}");
+    let fixed = apply_fixes(&directory)?;
+    assert!(diagnostics(&directory)?.is_empty(), "{fixed}");
+    Ok(fixed)
 }
 
 #[test]
@@ -43,7 +67,8 @@ pub fn spellings(_: io::Error, _: std::io::ErrorKind, _: ::std::fmt::Error, _: s
 ";
 
     let directory = fixture(source, &[])?;
-    assert_eq!(diagnostics(&directory)?, 0);
+    let messages = diagnostics(&directory)?;
+    assert!(messages.is_empty(), "{messages:?}");
     Ok(())
 }
 
@@ -102,19 +127,16 @@ pub mod imported {
 }
 
 #[test]
-fn results_are_rewritten_even_without_an_anyhow_dependency() -> anyhow::Result<()> {
+fn results_suggest_anyhow_even_without_a_direct_dependency() -> anyhow::Result<()> {
     let directory = fixture("pub fn unit() -> Result<(), u8> { Ok(()) }\n", &[])?;
-    let output = support::run(&directory, false, LINT)?;
-    assert!(output.status.success(), "{output:?}");
-    let diagnostics: Vec<_> = support::diagnostics(&output, LINT).collect();
+    let diagnostics = diagnostics(&directory)?;
     let replacements: Vec<_> = diagnostics
         .iter()
-        .flat_map(|message| message["children"].as_array().into_iter().flatten())
-        .flat_map(|child| child["spans"].as_array().into_iter().flatten())
-        .filter_map(|span| span["suggested_replacement"].as_str())
+        .flat_map(support::suggestions)
+        .map(|span| &span["suggested_replacement"])
         .collect();
 
-    assert_eq!(replacements, ["anyhow::Result"], "{output:?}");
+    assert_eq!(replacements, ["anyhow::Result"], "{diagnostics:?}");
     Ok(())
 }
 
@@ -172,16 +194,11 @@ pub fn text(kind: std::io::ErrorKind) -> String {
 #[test]
 fn single_use_sites_become_full_paths() -> anyhow::Result<()> {
     let cases: [(&str, &[&str], &str, &str); 5] = [
-        // Derive expansions repeat the field path; it is still reported once.
         (
-            r#"use serde_json::Value;
-#[derive(Debug, serde::Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Record { pub value: Option<Value> }
-"#,
-            &[SERDE, SERDE_JSON],
-            "Option<Value>",
-            "Option<serde_json::Value>",
+            "use std::fmt;\npub type Absolute = ::std::result::Result<(), fmt::Error>;\n",
+            &[support::ANYHOW],
+            "::std::result::Result",
+            "anyhow::Result",
         ),
         (
             "#![no_std]\nuse core::fmt::Result;\npub fn done() -> Result { Ok(()) }\n",
@@ -201,7 +218,6 @@ pub struct Record { pub value: Option<Value> }
             "(_: SendError",
             "(_: tokio::sync::mpsc::error::SendError",
         ),
-        // The `fmt` module shares its name with the managed `fmt()` and stays unmanaged.
         (
             r"use tracing_subscriber::fmt;
 pub fn layer() -> Option<fmt::format::Compact> {
@@ -223,8 +239,148 @@ pub fn layer() -> Option<fmt::format::Compact> {
 }
 
 #[test]
+fn only_known_derives_and_their_helpers_allow_field_path_fixes() -> anyhow::Result<()> {
+    let mut source = String::from("use serde_json::Value;\n");
+    let mut expected = source.clone();
+    let mut sites = Vec::new();
+    let cases = [
+        (
+            "#[derive(Debug, serde::Serialize)] #[serde(rename_all = \"camelCase\")]",
+            true,
+        ),
+        (
+            "#[derive(\n    Debug,\n    serde::Serialize,\n)] #[serde(rename_all = \"camelCase\")]",
+            true,
+        ),
+        (
+            "#[cfg_attr(all(), derive(serde::Serialize))] #[serde(rename_all = \"camelCase\")]",
+            true,
+        ),
+        (
+            "#[cfg_attr(all(), derive(serde::Serialize), serde(rename_all = \"camelCase\"))]",
+            true,
+        ),
+        (
+            "#[cfg_attr(all(), cfg_attr(all(), derive(serde::Serialize)))] #[cfg_attr(all(), serde(rename_all = \"camelCase\"))]",
+            true,
+        ),
+        (
+            "#[derive(Debug)] #[cfg_attr(any(), serde(rename_all = \"camelCase\"))]",
+            false,
+        ),
+        ("#[derive(serde::Serialize)] #[cfg_attr(any(), observe)]", false),
+    ];
+
+    for (index, (attrs, fixable)) in cases.iter().enumerate() {
+        let record = format!("{attrs}\npub struct Record{index} {{ pub value: Option<Value> }}\n");
+        source.push_str(&record);
+        sites.push((source.lines().count(), *fixable));
+        if *fixable {
+            expected.push_str(&record.replace("Option<Value>", "Option<serde_json::Value>"));
+        } else {
+            expected.push_str(&record);
+        }
+    }
+
+    let directory = fixture(&source, &[SERDE, SERDE_JSON])?;
+    assert_fix_sites(&directory, &sites)?;
+    assert_eq!(apply_fixes(&directory)?, expected);
+    Ok(())
+}
+
+#[test]
+fn fixes_respect_crate_shadowing_and_the_origin_of_imported_names() -> anyhow::Result<()> {
+    let mut source = String::from(
+        "mod exports { pub mod std {} pub fn value() {} }\nmod facade { pub use std::sync::{Mutex, RwLock}; }\n",
+    );
+
+    let mut expected = source.clone();
+    let mut sites = Vec::new();
+    let cases = [
+        ("mod std {} PROBE", false),
+        ("struct std; PROBE", false),
+        ("use crate::exports as std; PROBE", false),
+        ("use crate::exports::{std}; PROBE", false),
+        ("use crate::exports::std::{self}; PROBE", false),
+        ("extern crate core as std; PROBE", false),
+        ("fn f() { mod std {} PROBE }", false),
+        (
+            "fn f() { { use crate::exports::std; } { use crate::exports::std; PROBE } }",
+            false,
+        ),
+        ("use std; PROBE", true),
+        ("use ::std; PROBE", true),
+        ("extern crate std; PROBE", true),
+        ("fn std() {} PROBE", true),
+        (
+            "#[allow(non_upper_case_globals)] const std: u8 = 0; fn f() { let value = std; PROBE }",
+            true,
+        ),
+        ("fn f() { let std = 0; PROBE }", true),
+        ("use crate::exports::std::*; PROBE", true),
+        ("use crate::exports::std as _; PROBE", true),
+        ("mod std {} mod inner { use ::std::sync::*; PROBE }", true),
+        ("fn f() { { mod std {} } PROBE }", true),
+        ("use crate::exports::value as std; PROBE", true),
+        ("#[cfg(any())] use alternate::Mutex; PROBE", false),
+        ("#[cfg_attr(all(), cfg(any()))] use alternate::{Mutex}; PROBE", false),
+        ("use ::std::sync::Mutex; PROBE", true),
+        ("#[cfg(any())] use alternate::*; PROBE", false),
+        ("#[cfg(any())] use alternate::RwLock; PROBE", true),
+        ("use crate::facade::Mutex; PROBE", false),
+        ("use crate::{facade::Mutex}; PROBE", false),
+        ("use crate::facade::RwLock; PROBE", true),
+    ];
+
+    for (index, (scope, fixable)) in cases.iter().enumerate() {
+        let module = format!("mod case_{index} {{ use ::std::sync::*; {scope} }}\n");
+        source.push_str(&module.replace("PROBE", "type Probe = Mutex<u8>;"));
+        sites.push((source.lines().count(), *fixable));
+        expected.push_str(&module.replace(
+            "PROBE",
+            if *fixable {
+                "type Probe = std::sync::Mutex<u8>;"
+            } else {
+                "type Probe = Mutex<u8>;"
+            },
+        ));
+    }
+
+    let directory = fixture(&source, &[])?;
+    assert_fix_sites(&directory, &sites)?;
+    assert_eq!(apply_fixes(&directory)?, expected);
+    Ok(())
+}
+
+#[test]
+fn conditional_imports_block_only_the_matching_name_in_the_same_module() -> anyhow::Result<()> {
+    let source = r"use std::sync::*;
+#[cfg(any())] use alternate::Mutex;
+type First = RwLock<u8>;
+type Second = Mutex<u8>;
+mod nested { use std::sync::*; type Third = Mutex<u8>; }
+";
+
+    let directory = fixture(source, &[])?;
+    assert_fix_sites(&directory, &[(3, true), (4, false), (5, true)])?;
+    assert_eq!(
+        apply_fixes(&directory)?,
+        source
+            .replace("First = RwLock", "First = std::sync::RwLock")
+            .replace("Third = Mutex", "Third = std::sync::Mutex")
+    );
+
+    Ok(())
+}
+
+#[test]
 fn unsafe_rewrites_are_only_diagnosed() -> anyhow::Result<()> {
-    let cases: [(&str, &[&str], usize); 6] = [
+    let cases: [(&str, &[&str], usize); 7] = [
+        (
+            "#![no_std]\nextern crate anyhow;\nuse core::fmt::Error;\npub fn check(_: Error) {}\n",
+            &[support::ANYHOW],
+            1,
+        ),
         (
             "mod anyhow {}\npub fn unit() -> Result<(), u8> { Ok(()) }\n",
             &[support::ANYHOW],
@@ -279,10 +435,14 @@ pub mod child {
 
     for (source, dependencies, expected) in cases {
         let directory = fixture(source, dependencies)?;
-        assert_eq!(diagnostics(&directory)?, expected, "{source}");
-        let output = support::run(&directory, true, LINT)?;
-        assert!(output.status.success(), "{output:?}");
-        assert_eq!(support::source(&directory)?, source);
+        let messages = diagnostics(&directory)?;
+        assert_eq!(messages.len(), expected, "{source}");
+        assert!(
+            messages.iter().flat_map(support::suggestions).next().is_none(),
+            "{messages:?}"
+        );
+
+        assert_eq!(apply_fixes(&directory)?, source);
     }
 
     Ok(())
@@ -312,11 +472,9 @@ pub type After = Error;
     )?;
 
     support::dependency(&directory, "probe={path=\"probe\"}")?;
-    assert_eq!(diagnostics(&directory)?, 3);
-    let output = support::run(&directory, true, LINT)?;
-    assert!(output.status.success(), "{output:?}");
+    assert_fix_sites(&directory, &[(2, true), (4, false), (5, true)])?;
     assert_eq!(
-        support::source(&directory)?,
+        apply_fixes(&directory)?,
         source.replace("= Error;", "= std::io::Error;")
     );
 

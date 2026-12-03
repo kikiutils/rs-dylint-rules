@@ -25,8 +25,7 @@ pub(super) enum Members {
     // A module sharing a listed name stays unmanaged.
     Named(&'static [&'static str]),
     FunctionsAndTypes,
-    // Items defined by the family's own crate rather than re-exported into it.
-    Owned { constants: bool },
+    DefinedInCrate { constants: bool },
 }
 
 impl Members {
@@ -40,7 +39,7 @@ impl Members {
             Self::Functions { except } => kind == DefKind::Fn && !except.contains(&name.as_str()),
             Self::Named(names) => kind != DefKind::Mod && names.contains(&name.as_str()),
             Self::FunctionsAndTypes => data,
-            Self::Owned { constants } => owned && (data || (*constants && kind == DefKind::Const)),
+            Self::DefinedInCrate { constants } => owned && (data || (*constants && kind == DefKind::Const)),
         }
     }
 }
@@ -79,13 +78,17 @@ impl Family {
     }
 }
 
-// The prelude already exposes these without a namespace.
-const PRELUDE: &[&str] = &["drop", "size_of", "size_of_val", "align_of", "align_of_val"];
+const PRELUDE_FUNCTIONS: &[&str] = &["drop", "size_of", "size_of_val", "align_of", "align_of_val"];
 
 pub(super) const FAMILIES: &[Family] = &[
-    Family::short("std::process", Members::Owned { constants: false }),
+    Family::short("std::process", Members::DefinedInCrate { constants: false }),
     Family::short("std::env", Members::Functions { except: &[] }),
-    Family::short("std::mem", Members::Functions { except: PRELUDE }),
+    Family::short(
+        "std::mem",
+        Members::Functions {
+            except: PRELUDE_FUNCTIONS,
+        },
+    ),
     Family::short("std::ptr", Members::Functions { except: &[] }),
     Family::short("std::thread", Members::Functions { except: &[] }),
     Family::short("std::thread", Members::Named(&["JoinHandle", "Builder"])),
@@ -96,14 +99,20 @@ pub(super) const FAMILIES: &[Family] = &[
     Family::short("std::fmt", Members::Named(&["Error", "Result"])),
     Family::full("std::sync::mpsc", Members::FunctionsAndTypes),
     // std re-exports these definitions; core paths serve no_std crates.
-    Family::short("core::mem", Members::Functions { except: PRELUDE }).fallback(),
+    Family::short(
+        "core::mem",
+        Members::Functions {
+            except: PRELUDE_FUNCTIONS,
+        },
+    )
+    .fallback(),
     Family::short("core::ptr", Members::Functions { except: &[] }).fallback(),
     Family::short("core::fmt", Members::Named(&["Error", "Result"])).fallback(),
     Family::full("anyhow", Members::Named(&["Error", "Result"])),
-    Family::full("tokio::io", Members::Owned { constants: false }),
+    Family::full("tokio::io", Members::DefinedInCrate { constants: false }),
     Family::full("tokio::task", Members::Functions { except: &[] }),
     Family::full("tokio::task", Members::Named(&["JoinHandle", "JoinError", "JoinSet"])),
-    Family::full("tokio::process", Members::Owned { constants: false }),
+    Family::full("tokio::process", Members::DefinedInCrate { constants: false }),
     Family::full("tokio::sync", Members::Named(&["Mutex", "RwLock"])),
     Family::full("tokio::time", Members::Named(&["Instant"])),
     Family::full("tokio::sync::mpsc", Members::FunctionsAndTypes),
@@ -117,7 +126,7 @@ pub(super) const FAMILIES: &[Family] = &[
     Family::full("parking_lot", Members::Named(&["Mutex", "RwLock"])),
     // The root `tracing_subscriber::fmt()` re-export wins over `fmt::fmt()`.
     Family::full("tracing_subscriber", Members::Named(&["fmt"])),
-    Family::full("tracing_subscriber::fmt", Members::Owned { constants: false }).fallback(),
+    Family::full("tracing_subscriber::fmt", Members::DefinedInCrate { constants: false }).fallback(),
     Family::full("rusqlite", Members::Named(&["Error"])),
     Family::full("anstream", Members::Named(&["stdout", "stderr"])),
     Family::full(
@@ -207,6 +216,6 @@ pub(super) const FAMILIES: &[Family] = &[
     Family::full("confique::toml", Members::Named(&["template", "FormatOptions"])),
     Family::full("confique::yaml", Members::Named(&["template", "FormatOptions"])),
     Family::full("confique::json5", Members::Named(&["template", "FormatOptions"])),
-    Family::full("rustix::io", Members::Owned { constants: false }),
-    Family::full("libc", Members::Owned { constants: true }),
+    Family::full("rustix::io", Members::DefinedInCrate { constants: false }),
+    Family::full("libc", Members::DefinedInCrate { constants: true }),
 ];

@@ -86,6 +86,7 @@ mod tests {
     use ra_ap_syntax::{
         AstNode,
         Edition,
+        SourceFile,
         ast,
     };
 
@@ -109,7 +110,12 @@ mod tests {
     }
 
     #[test]
-    fn parser_failure_is_recoverable() {
-        assert!(super::parse("fn {", Edition::Edition2024).is_err());
+    fn malformed_source_reports_the_parse_error() {
+        let source = "fn () {}";
+        let edition = Edition::Edition2024;
+        let diagnostics = SourceFile::parse(source, edition).errors();
+        let missing_name = diagnostics.first().expect("parser diagnostic for the unnamed function");
+        let error = super::parse(source, edition).expect_err("function without a name");
+        assert!(error.to_string().contains(&missing_name.to_string()), "{error}");
     }
 }

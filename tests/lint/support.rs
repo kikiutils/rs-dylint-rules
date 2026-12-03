@@ -152,6 +152,15 @@ pub(crate) fn has_lint(output: &process::Output, lint: &str) -> bool {
     diagnostics(output, lint).next().is_some()
 }
 
+pub(crate) fn suggestions(message: &serde_json::Value) -> impl Iterator<Item = &serde_json::Value> {
+    message["children"]
+        .as_array()
+        .expect("diagnostic children")
+        .iter()
+        .flat_map(|child| child["spans"].as_array().expect("diagnostic spans"))
+        .filter(|span| span["suggested_replacement"].is_string())
+}
+
 pub(crate) fn source(directory: &Path) -> anyhow::Result<String> {
     read(directory, "src/lib.rs")
 }

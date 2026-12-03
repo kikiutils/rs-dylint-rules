@@ -97,7 +97,9 @@ pub fn expression() -> u8 { include!("expression.rs") }
 #[test]
 fn bom_offsets_point_at_the_original_tokens_and_fixes_preserve_the_prefix() -> anyhow::Result<()> {
     for newline in ["\n", "\r\n"] {
-        let source = format!("\u{feff}// 型別{newline}pub fn first() {{}}{newline}pub fn second() {{}}{newline}");
+        let prefix = format!("\u{feff}// 型別{newline}");
+        let first = "pub fn first() {}";
+        let source = format!("{prefix}{first}{newline}pub fn second() {{}}{newline}");
         let directory = support::fixture(&source)?;
         let output = support::run(&directory, false, "kiki_statement_padding")?;
         assert!(output.status.success(), "{output:?}");
@@ -105,13 +107,11 @@ fn bom_offsets_point_at_the_original_tokens_and_fixes_preserve_the_prefix() -> a
         assert_eq!(diagnostics.len(), 1, "{output:?}");
         let primary = diagnostics[0]["spans"]
             .as_array()
-            .and_then(|spans| spans.iter().find(|span| span["is_primary"] == true));
+            .and_then(|spans| spans.iter().find(|span| span["is_primary"] == true))
+            .expect("primary diagnostic span");
 
-        assert_eq!(
-            primary.and_then(|span| span["byte_start"].as_u64()),
-            source.find("pub fn first").and_then(|start| u64::try_from(start).ok()),
-            "{diagnostics:?}"
-        );
+        assert_eq!(primary["byte_start"], prefix.len());
+        assert_eq!(primary["byte_end"], prefix.len() + first.len());
 
         let output = support::run(&directory, true, "kiki_statement_padding")?;
         assert!(output.status.success(), "{output:?}");
@@ -167,6 +167,9 @@ pub fn source(_: proc_macro::TokenStream, item: proc_macro::TokenStream) -> proc
             .count();
 
         assert_eq!(warnings, 1, "{output:?}");
+        for lint in support::LINTS {
+            assert_eq!(support::diagnostics(&output, lint).count(), 0, "{lint}");
+        }
     }
 
     Ok(())
