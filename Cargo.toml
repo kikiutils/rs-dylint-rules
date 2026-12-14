@@ -362,17 +362,17 @@ strip = "none"
 codegen-units = 16
 debug = false
 incremental = false
-lto = false
-opt-level = 2
+lto = "thin"
+opt-level = 3
 overflow-checks = true
 panic = "unwind"
-strip = "symbols"
+strip = "debuginfo"
 
-# Faster release build, slightly less optimized than full LTO.
-# [profile.release-fast]
+# CPU-bound binaries: single-threaded LTO trades much longer builds for a few percent; benchmark first.
+# [profile.release-max]
 # inherits = "release"
-# lto = "thin"
-# codegen-units = 16
+# codegen-units = 1
+# lto = "fat"
 
 # Smaller binary profile.
 # [profile.release-small]
