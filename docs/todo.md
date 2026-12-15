@@ -6,12 +6,6 @@
 
 ## 待實作規則
 
-### guard-must-use
-
-- pub 型別若有本地手寫的 `impl Drop`，卻沒標 `#[must_use]`，就診斷；auto-fix 補上 `#[must_use]`。
-- 原因：`init_logger(opts)?;` 會讓 guard 立刻 drop（例如 `LoggerGuard` 一 drop 日誌 worker 就停止）；型別沒標 `#[must_use]` 時 `unused_must_use` 不會報。rustc／clippy 沒有對應 lint，clippy 提案中的 `missing_must_use` 是針對所有 pub 型別的 restriction lint。
-- 範圍：只看型別本身有手寫 `Drop` 的情況，欄位含 Drop 型別不算。不要求 `#[must_use = "..."]` 帶訊息，因為訊息無法自動產生。
-
 ### prefer-thiserror（僅診斷）
 
 - 非 derive 展開產生、手寫的 `impl std::error::Error for T` 要診斷，改用 `thiserror::Error`；T 實作 `Error` 時，手寫的 `impl From<E> for T` 也診斷，改用 `#[from]`。
