@@ -6,12 +6,6 @@
 
 ## 待實作規則
 
-### blocking-in-async（僅診斷）
-
-- 在 async fn、async block、async closure 的本體內，呼叫確定會阻塞的 std API 就診斷：`std::fs` 的函式、`std::thread::sleep`、`std::process::Command::{output, status}`、`std::net` 的連線與讀寫。依 DefId 判定。
-- 不跨函式追蹤；`spawn_blocking`、`block_in_place` 等同步 closure 內不算。std `Mutex::lock` 與 `thread::spawn` 不列入：guard 不跨 await 時用 std Mutex 是預期的寫法。
-- 自己實作，不採用 anti-slopr、li-kai/rust-lints：這兩個 lib 都無法只啟用單一 lint、各自 pin 不同的 nightly，預設清單也和上述政策衝突。
-
 ### select-discards-result（僅診斷，低優先度）
 
 - 等 ws.io-server、rs-clip-bridge 改用 kikiutils 的 `TaskManager::shutdown_on_signal` 後，若仍出現同類寫法再實作：目前的案例都來自 `wait_for_shutdown_signal`。
