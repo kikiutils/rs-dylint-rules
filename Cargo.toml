@@ -60,6 +60,7 @@ dbg_macro = "deny"
 fn_to_numeric_cast_any = "deny"
 missing_safety_doc = "deny"
 multiple_unsafe_ops_per_block = "deny"
+self_named_module_files = "deny"
 str_to_string = "deny"
 transmute_ptr_to_ptr = "deny"
 undocumented_unsafe_blocks = "deny"
@@ -92,8 +93,6 @@ must_use_candidate = "allow"
 similar_names = "allow"
 struct_excessive_bools = "allow"
 struct_field_names = "allow"
-# Mordant's `parallel_params` covers this with a semantic check.
-too_many_arguments = "allow"
 too_many_lines = "allow"
 used_underscore_binding = "allow"
 
@@ -151,7 +150,7 @@ anyhow = "1.0.105"
 dylint_linting = "6.6.0"
 foldhash = "0.2.0"
 pathkit = "4.1.0"
-ra_ap_syntax = "0.0.370"
+ra_ap_syntax = "0.0.372"
 
 # -----------------------------------------------------------------------------
 # OS / family-specific dependencies
