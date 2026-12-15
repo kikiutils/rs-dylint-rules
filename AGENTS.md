@@ -1,3 +1,4 @@
-- Personal lints for the author's repos and dependencies. Ignore adversarial cases (spoofed crates/macros, same-named attribute macros); don't add verification machinery or narrow auto-fix for them. Same-named items from real dependencies (e.g. std vs derive_more `Debug`) must still resolve correctly.
+- Personal lints for the author's repos and dependencies, whose code is mostly AI-written. Ignore adversarial cases (spoofed crates/macros, same-named attribute macros); don't add verification machinery or narrow auto-fix for them. Same-named items from real dependencies (e.g. std vs derive_more `Debug`) must still resolve correctly.
+- Only lints that catch real bugs or auto-fix.
 - Extend rare syntax only on real need; don't remove existing simple protections just to slim code.
 - Lint: `./lint.sh` (fix: `-f`); never `-a`.
