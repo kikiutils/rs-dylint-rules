@@ -146,18 +146,18 @@ fn same_named_runtime_apis_keep_their_crate() -> anyhow::Result<()> {
     let source = r"use tokio::io::Error;
 use tokio::sync::{self, Mutex};
 use tokio::task::spawn;
-pub async fn run(_: &Mutex<u8>, _: &sync::RwLock<u8>, _: &tokio::sync::Mutex<u8>, _: &Error) {
+pub async fn run(_: &Mutex<u8>, _: &sync::RwLock<u8>, _: &tokio::sync::Mutex<u8>, _: &Error, _: sync::MutexGuard<'_, u8>) {
     let _ = (std::sync::mpsc::channel::<u8>(), tokio::sync::mpsc::channel::<u8>(1));
     let _ = spawn(async {});
 }
 ";
 
     assert_eq!(
-        fixed(source, &[TOKIO], 4)?,
+        fixed(source, &[TOKIO], 5)?,
         r"use tokio::io::Error;
 use tokio::sync::{self, Mutex};
 use tokio::task::spawn;
-pub async fn run(_: &tokio::sync::Mutex<u8>, _: &tokio::sync::RwLock<u8>, _: &tokio::sync::Mutex<u8>, _: &std::io::Error) {
+pub async fn run(_: &tokio::sync::Mutex<u8>, _: &tokio::sync::RwLock<u8>, _: &tokio::sync::Mutex<u8>, _: &std::io::Error, _: tokio::sync::MutexGuard<'_, u8>) {
     let _ = (std::sync::mpsc::channel::<u8>(), tokio::sync::mpsc::channel::<u8>(1));
     let _ = tokio::task::spawn(async {});
 }

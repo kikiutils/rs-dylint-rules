@@ -79,6 +79,7 @@ impl Family {
 }
 
 const PRELUDE_FUNCTIONS: &[&str] = &["drop", "size_of", "size_of_val", "align_of", "align_of_val"];
+const LOCK_TYPES: &[&str] = &["Mutex", "MutexGuard", "RwLock", "RwLockReadGuard", "RwLockWriteGuard"];
 
 pub(super) const FAMILIES: &[Family] = &[
     Family::short("std::process", Members::DefinedInCrate { constants: false }),
@@ -92,7 +93,7 @@ pub(super) const FAMILIES: &[Family] = &[
     Family::short("std::ptr", Members::Functions { except: &[] }),
     Family::short("std::thread", Members::Functions { except: &[] }),
     Family::short("std::thread", Members::Named(&["JoinHandle", "Builder"])),
-    Family::full("std::sync", Members::Named(&["Mutex", "RwLock"])),
+    Family::full("std::sync", Members::Named(LOCK_TYPES)),
     Family::full("std::time", Members::Named(&["Instant"])),
     Family::short("std::io", Members::Functions { except: &[] }),
     Family::short("std::io", Members::Named(&["Error", "ErrorKind", "Result"])),
@@ -113,7 +114,7 @@ pub(super) const FAMILIES: &[Family] = &[
     Family::full("tokio::task", Members::Functions { except: &[] }),
     Family::full("tokio::task", Members::Named(&["JoinHandle", "JoinError", "JoinSet"])),
     Family::full("tokio::process", Members::DefinedInCrate { constants: false }),
-    Family::full("tokio::sync", Members::Named(&["Mutex", "RwLock"])),
+    Family::full("tokio::sync", Members::Named(LOCK_TYPES)),
     Family::full("tokio::time", Members::Named(&["Instant"])),
     Family::full("tokio::sync::mpsc", Members::FunctionsAndTypes),
     Family::full("tokio::sync::oneshot", Members::FunctionsAndTypes),
@@ -123,7 +124,7 @@ pub(super) const FAMILIES: &[Family] = &[
     Family::full("tokio::sync::oneshot::error", Members::FunctionsAndTypes),
     Family::full("tokio::sync::broadcast::error", Members::FunctionsAndTypes),
     Family::full("tokio::sync::watch::error", Members::FunctionsAndTypes),
-    Family::full("parking_lot", Members::Named(&["Mutex", "RwLock"])),
+    Family::full("parking_lot", Members::Named(LOCK_TYPES)),
     // The root `tracing_subscriber::fmt()` re-export wins over `fmt::fmt()`.
     Family::full("tracing_subscriber", Members::Named(&["fmt"])),
     Family::full("tracing_subscriber::fmt", Members::DefinedInCrate { constants: false }).fallback(),
