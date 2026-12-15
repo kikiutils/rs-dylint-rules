@@ -11,6 +11,7 @@ use rustc_span::def_id::LocalModId;
 mod guards;
 mod import_module_order;
 mod qualified_apis;
+mod sleep_in_tests;
 mod statement_padding;
 
 use self::{
@@ -20,6 +21,7 @@ use self::{
     },
     import_module_order::KIKI_IMPORT_MODULE_ORDER,
     qualified_apis::KIKI_QUALIFIED_APIS,
+    sleep_in_tests::KIKI_NO_SLEEP_IN_TESTS,
     statement_padding::KIKI_STATEMENT_PADDING,
 };
 use crate::{
@@ -35,7 +37,7 @@ pub(crate) struct KikiRules {
     import_module_order: import_module_order::collect::Collector,
 }
 
-rustc_lint_defs::impl_lint_pass!(KikiRules => [KIKI_QUALIFIED_APIS, KIKI_IMPORT_MODULE_ORDER, KIKI_STATEMENT_PADDING, KIKI_DROP_MUST_USE, KIKI_LET_UNDERSCORE_GUARD]);
+rustc_lint_defs::impl_lint_pass!(KikiRules => [KIKI_QUALIFIED_APIS, KIKI_IMPORT_MODULE_ORDER, KIKI_STATEMENT_PADDING, KIKI_DROP_MUST_USE, KIKI_LET_UNDERSCORE_GUARD, KIKI_NO_SLEEP_IN_TESTS]);
 
 impl<'tcx> LateLintPass<'tcx> for KikiRules {
     fn check_mod(&mut self, cx: &LateContext<'tcx>, module: &'tcx hir::Mod<'tcx>, id: LocalModId) {
@@ -46,6 +48,18 @@ impl<'tcx> LateLintPass<'tcx> for KikiRules {
         self.qualified_apis.check_item(cx, &mut self.workspace, item);
         self.import_module_order.check_item(cx, &mut self.workspace, item);
         guards::check_item(cx, item);
+    }
+
+    fn check_fn(
+        &mut self,
+        cx: &LateContext<'tcx>,
+        kind: rustc_hir::intravisit::FnKind<'tcx>,
+        _: &'tcx hir::FnDecl<'tcx>,
+        body: &'tcx hir::Body<'tcx>,
+        _: rustc_span::Span,
+        function: rustc_span::def_id::LocalDefId,
+    ) {
+        sleep_in_tests::check_fn(cx, kind, body, function);
     }
 
     fn check_local(&mut self, cx: &LateContext<'tcx>, statement: &'tcx hir::LetStmt<'tcx>) {

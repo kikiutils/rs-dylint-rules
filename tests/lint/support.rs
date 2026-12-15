@@ -18,7 +18,11 @@ pub(crate) const LINTS: &[&str] = &[
 ];
 
 // HIR-only rules, kept out of the source-text pass tests that iterate `LINTS`.
-const GUARD_LINTS: &[&str] = &["kiki_drop_must_use", "kiki_let_underscore_guard"];
+const HIR_LINTS: &[&str] = &[
+    "kiki_drop_must_use",
+    "kiki_let_underscore_guard",
+    "kiki_no_sleep_in_tests",
+];
 
 pub(crate) const ANYHOW: &str = "anyhow=\"=1.0.104\"";
 
@@ -105,7 +109,7 @@ pub(crate) fn run_with_args(
 ) -> anyhow::Result<process::Output> {
     let mut command = cargo(directory);
     let mut flags = String::from("-A unused");
-    for lint in LINTS.iter().chain(GUARD_LINTS) {
+    for lint in LINTS.iter().chain(HIR_LINTS) {
         write!(flags, " -A {lint}")?;
     }
 

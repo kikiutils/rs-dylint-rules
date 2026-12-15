@@ -6,18 +6,6 @@
 
 ## 待實作規則
 
-### prefer-thiserror（僅診斷）
-
-- 非 derive 展開產生、手寫的 `impl std::error::Error for T` 要診斷，改用 `thiserror::Error`；T 實作 `Error` 時，手寫的 `impl From<E> for T` 也診斷，改用 `#[from]`。
-- 不提供修正：`Display` 的內容要改寫成 `#[error(...)]`，無法安全自動轉換。
-- 範圍：只看實作 `Error` 的型別，只有 `Display` 的型別不納入；crate 沒有依賴 thiserror 也照樣診斷。
-
-### no-sleep-in-tests（僅診斷）
-
-- 測試範圍內呼叫 `std::thread::sleep`、`tokio::time::{sleep, sleep_until}` 就診斷，依 DefId 判定。測試範圍指 `#[test]`／`#[tokio::test]` 函式、`#[cfg(test)]` mod，以及整合測試 crate。
-- 不提供修正：正確改法要看測試在等什麼（channel、`Notify`、有逾時的條件輪詢）。`start_paused = true` 需要 tokio 的 `test-util`、只能用在 current_thread，還會讓 `timeout` 在等真實 I/O 時提前觸發，因此只在診斷訊息中提及。
-- 沿用 crate 層級診斷，不支援局部豁免：現有 repo 的測試中，sleep 只出現過一次，而且是可以拿掉的。
-
 ### blocking-in-async（僅診斷）
 
 - 在 async fn、async block、async closure 的本體內，呼叫確定會阻塞的 std API 就診斷：`std::fs` 的函式、`std::thread::sleep`、`std::process::Command::{output, status}`、`std::net` 的連線與讀寫。依 DefId 判定。
