@@ -3,7 +3,7 @@ use pathkit::Path;
 use crate::support;
 
 const LINT: &str = "kiki_qualified_apis";
-const SERDE: &str = "serde={version=\"=1.0.229\",features=[\"derive\"]}";
+const SERDE: &str = "serde={version=\"=1.0.230\",features=[\"derive\"]}";
 const SERDE_JSON: &str = "serde_json=\"=1.0.154\"";
 const TOKIO: &str = "tokio={version=\"=1.54.1\",features=[\"io-util\",\"rt\",\"sync\"]}";
 const TRACING_SUBSCRIBER: &str = "tracing-subscriber={version=\"=0.3.23\",default-features=false,features=[\"fmt\"]}";
