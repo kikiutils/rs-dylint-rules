@@ -50,25 +50,28 @@ pub(super) fn analyze(
     let mut protected = syntax::protected_by_attributes(|meta, attr| attributes::safe(meta, attr, derive));
     for access in &accesses {
         let spelled = access.spelled.as_str();
-        let Some((node, commented)) = matching_node(root, access.path_prefix_range, spelled) else {
+        let Some(spelling) = matching_node(root, access.path_prefix_range, spelled) else {
             continue;
         };
 
         let rewritable = access.api.can_suggest_root
             && !access.via_local_module
-            && !commented
-            && node.ancestors().all(|node| match node.kind() {
-                SyntaxKind::ATTR | SyntaxKind::MACRO_RULES | SyntaxKind::MACRO_DEF => false,
-                _ => ast::MacroCall::cast(node).is_none_or(|call| expression_macro(&call)),
-            })
-            && !protected(&node)
-            && !scopes.blocks_rewrite(
-                &node,
-                access.api.root(),
-                scope_lookup_name(spelled),
-                type_import,
-                local_module_segment,
-            );
+            && match spelling {
+                Spelling::Commented => false,
+                Spelling::Plain(node) => {
+                    node.ancestors().all(|node| match node.kind() {
+                        SyntaxKind::ATTR | SyntaxKind::MACRO_RULES | SyntaxKind::MACRO_DEF => false,
+                        _ => ast::MacroCall::cast(node).is_none_or(|call| expression_macro(&call)),
+                    }) && !protected(&node)
+                        && !scopes.blocks_rewrite(
+                            &node,
+                            access.api.root(),
+                            scope_lookup_name(spelled),
+                            type_import,
+                            local_module_segment,
+                        )
+                },
+            };
 
         report(Issue::new(
             access.path_prefix_range,
@@ -81,8 +84,14 @@ pub(super) fn analyze(
     }
 }
 
+enum Spelling {
+    Plain(SyntaxNode),
+    // A comment inside the path would be lost by a rewrite.
+    Commented,
+}
+
 // Generated code can reuse a span for other tokens.
-fn matching_node(root: &SyntaxNode, range: TextRange, spelled: &str) -> Option<(SyntaxNode, bool)> {
+fn matching_node(root: &SyntaxNode, range: TextRange, spelled: &str) -> Option<Spelling> {
     let covering = root.covering_element(range);
     let node = covering.ancestors().next()?;
     let first = covering.into_token().or_else(|| {
@@ -104,7 +113,13 @@ fn matching_node(root: &SyntaxNode, range: TextRange, spelled: &str) -> Option<(
         }
     }
 
-    expected.is_empty().then_some((node, commented))
+    expected.is_empty().then(|| {
+        if commented {
+            Spelling::Commented
+        } else {
+            Spelling::Plain(node)
+        }
+    })
 }
 
 // Macros that parse their input as Rust expressions or patterns. Others may match
@@ -189,7 +204,9 @@ mod tests {
                 TextSize::of(covered),
             );
 
-            let matched = super::matching_node(&parse(source), range, spelled).map(|(_, commented)| commented);
+            let matched = super::matching_node(&parse(source), range, spelled)
+                .map(|spelling| matches!(spelling, super::Spelling::Commented));
+
             assert_eq!(matched, expected, "{source}");
         }
     }

@@ -1,10 +1,3 @@
-## 專案定位
-
-本專案主要供作者自己的 repositories 使用，是依個人程式風格與實際依賴特別制定的 linter，不以通用、公開套件生態的完整覆蓋為目標。
-
-設計與維護以實際使用情境為準：
-
-- 優先統一日常程式碼、提供實用的 auto-fix。
-- 不以刻意假冒已知 crate／巨集、刻意製造同名 attribute 巨集，或為觀察格式變動特製的巨集等對抗性案例為設計目標；不應僅因這些案例而新增來源驗證框架或縮減既有正常用法的 auto-fix 支援。
-- 真實依賴自然存在的同名項目仍須正確區分，例如 std 與 derive_more 的 `Debug`；個人使用不代表可忽略一般名稱解析、cfg、巨集順序或註解歸屬。
-- 既有簡單且不妨礙正常使用的保護不必為精簡而刪除；罕見語法與組合在有實際需求時再擴充，測試優先保護日常用法、實際回歸與必要的修正邊界。
+- Personal lints for the author's repos and dependencies. Ignore adversarial cases (spoofed crates/macros, same-named attribute macros); don't add verification machinery or narrow auto-fix for them. Same-named items from real dependencies (e.g. std vs derive_more `Debug`) must still resolve correctly.
+- Extend rare syntax only on real need; don't remove existing simple protections just to slim code.
+- Lint: `./lint.sh` (fix: `-f`); never `-a`.
