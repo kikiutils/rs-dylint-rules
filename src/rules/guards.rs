@@ -43,10 +43,10 @@ pub(super) fn check_item(cx: &LateContext<'_>, item: &hir::Item<'_>) {
     }
 
     let definition = item.owner_id.to_def_id();
-    // Types declared inside a body are local probes, mostly in tests.
+    // Skip function-local types to avoid flagging test probes.
     if cx.tcx.def_kind(cx.tcx.parent(definition)) != DefKind::Mod
         || must_use(cx, definition)
-        // Derive-generated destructors, such as `ZeroizeOnDrop`, release nothing the caller holds.
+        // Generated destructors such as `ZeroizeOnDrop` need not guard a resource.
         || cx
             .tcx
             .adt_def(definition)
@@ -83,7 +83,7 @@ pub(super) fn check_let(cx: &LateContext<'_>, statement: &hir::LetStmt<'_>) {
         return;
     }
 
-    // Discarding a `Result` or an `Option` drops its value too.
+    // Follow only the success value so ignoring an error stays legal.
     let mut value = cx.typeck_results().expr_ty(init);
     while let ty::Adt(adt, args) = value.kind()
         && matches!(cx.tcx.get_diagnostic_name(adt.did()), Some(sym::Result | sym::Option))

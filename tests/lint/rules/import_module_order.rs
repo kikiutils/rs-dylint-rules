@@ -111,10 +111,19 @@ fn resolve(_: LocalValue, _: SecondValue, _: Sibling) -> Optional<Ordering> {
 
 #[test]
 fn unsafe_to_reorder_sources_are_diagnosed_without_a_fix() -> anyhow::Result<()> {
-    for source in [
-        "use crate::child::Value;\n#[macro_use] mod child;\nuse std::fmt;\nfn invoke() { child_macro!(); }\n",
-        "use {std::fmt::Debug as _, crate::child::ChildTrait as _};\nmod child;\n",
-        "use crate::child::Value;\nmod child;\nuse std::fmt;\n#[cfg(any())] use missing::Item;\n",
+    for (source, count) in [
+        (
+            "use crate::child::Value;\n#[macro_use] mod child;\nuse std::fmt;\nfn invoke() { child_macro!(); }\n",
+            2,
+        ),
+        (
+            "use {std::fmt::Debug as _, crate::child::ChildTrait as _};\nmod child;\n",
+            1,
+        ),
+        (
+            "use crate::child::Value;\nmod child;\nuse std::fmt;\n#[cfg(any())] use missing::Item;\n",
+            2,
+        ),
     ] {
         let directory = support::fixture_with(
             source,
@@ -124,7 +133,7 @@ fn unsafe_to_reorder_sources_are_diagnosed_without_a_fix() -> anyhow::Result<()>
             )],
         )?;
 
-        diagnostics_without_suggestions(&directory)?;
+        assert_eq!(diagnostics_without_suggestions(&directory)?.len(), count, "{source}");
     }
 
     Ok(())
@@ -235,12 +244,6 @@ fn only_a_shared_fix_groups_later_violations_as_labels() -> anyhow::Result<()> {
         ("use crate::A;\nmod child;\nuse std::io;\n", 1, 1, 1),
         ("use crate::A;\n// barrier\nmod child;\nuse std::io;\n", 2, 0, 0),
         (
-            "use crate::A;\nuse std::io;\n#[cfg(any())] use missing::Item;\n",
-            1,
-            0,
-            0,
-        ),
-        (
             "macro_rules! generated { () => { use crate::A; use std::fmt; } } generated!();\n",
             0,
             0,
@@ -308,8 +311,8 @@ fn reorders_movable_declarations_without_changing_their_text() -> anyhow::Result
             "use std::io;\n\n#[doc(hidden)] pub use crate::A;\n",
         ),
         (
-            "fn run() { use crate::A; use std::fmt; }\n",
-            "fn run() { use std::fmt;\n\nuse crate::A; }\n",
+            "#[unsafe(no_mangle)]\npub fn run() { use crate::A; use std::fmt; }\n",
+            "#[unsafe(no_mangle)]\npub fn run() { use std::fmt;\n\nuse crate::A; }\n",
         ),
         (
             "#![feature(rustc_private)]\nfn run() { use crate::A; use std::fmt; }\n",
@@ -370,7 +373,6 @@ fn comments_unknown_attributes_and_intervening_items_block_edits() -> anyhow::Re
         "use crate::A;\nfn unrelated() {}\nuse std::io;\n",
         "#![cfg_attr(any(), token_sensitive)]\nuse crate::A;\nuse std::io;\n",
         "#[derive(Debug)] struct Record([(); { use crate::A; use std::fmt; 0 }]);\n",
-        "use crate::A;\n#[macro_use] mod child;\nuse std::io;\n",
     ] {
         support::write(&directory, "src/case.rs", source)?;
         diagnostics_without_suggestions(&directory)?;

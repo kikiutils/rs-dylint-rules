@@ -20,7 +20,6 @@ use rustc_span::{
     },
 };
 
-// Tests that wait on real time are slow and flaky; a paused tokio clock makes tokio sleeps virtual.
 rustc_lint_defs::declare_lint! {
     pub KIKI_NO_SLEEP_IN_TESTS,
     Warn,
@@ -133,7 +132,7 @@ pub(super) fn check_fn<'tcx>(
         return;
     }
 
-    // tokio's runtime setup follows the test body, so decide only after the whole function.
+    // Tokio emits runtime setup after the body. Defer sleep diagnostics until we see the clock settings.
     let mut calls = Calls {
         cx,
         results: cx.tcx.typeck(function),

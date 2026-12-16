@@ -159,6 +159,24 @@ pub(crate) fn has_lint(output: &process::Output, lint: &str) -> bool {
     diagnostics(output, lint).next().is_some()
 }
 
+pub(crate) fn primary_span(message: &serde_json::Value) -> &serde_json::Value {
+    message["spans"]
+        .as_array()
+        .expect("diagnostic spans")
+        .iter()
+        .find(|span| span["is_primary"] == true)
+        .expect("primary diagnostic span")
+}
+
+pub(crate) fn diagnostic_lines(output: &process::Output, lint: &str) -> Vec<u64> {
+    let mut lines: Vec<_> = diagnostics(output, lint)
+        .map(|message| primary_span(&message)["line_start"].as_u64().expect("source line"))
+        .collect();
+
+    lines.sort_unstable();
+    lines
+}
+
 pub(crate) fn suggestions(message: &serde_json::Value) -> impl Iterator<Item = &serde_json::Value> {
     message["children"]
         .as_array()

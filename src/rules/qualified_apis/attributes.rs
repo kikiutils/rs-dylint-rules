@@ -7,8 +7,7 @@ use ra_ap_syntax::{
 
 use crate::syntax;
 
-// Replacing a path keeps the item and attribute order, so known derives and their
-// helpers are safe; unknown attribute macros may read the tokens literally.
+// Unknown macros may match the original path tokens literally.
 pub(super) fn safe(
     meta: ast::Meta,
     attribute: &ast::Attr,

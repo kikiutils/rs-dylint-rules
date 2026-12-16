@@ -15,6 +15,9 @@ pub struct Plain(String);
 pub struct Expanded;
 macro_rules! drop_impl { ($name:ident) => { impl Drop for $name { fn drop(&mut self) {} } }; }
 drop_impl!(Expanded);
+macro_rules! declare { () => { pub struct Generated; }; }
+declare!();
+impl Drop for Generated { fn drop(&mut self) {} }
 pub mod nested {
     enum Slot { Empty }
     impl Drop for Slot { fn drop(&mut self) {} }
@@ -33,8 +36,8 @@ pub async fn nested_local() {
     let output = support::run(&directory, false, "kiki_drop_must_use")?;
     assert!(output.status.success(), "{output:?}");
     assert_eq!(
-        support::diagnostics(&output, "kiki_drop_must_use").count(),
-        3,
+        support::diagnostic_lines(&output, "kiki_drop_must_use"),
+        [1, 5, 18],
         "{output:?}"
     );
 
@@ -42,35 +45,10 @@ pub async fn nested_local() {
     assert!(output.status.success(), "{output:?}");
     assert_eq!(
         support::source(&directory)?,
-        r#"#[must_use]
-pub struct Guard;
-impl Drop for Guard { fn drop(&mut self) {} }
-/// Docs stay above.
-#[derive(Debug)]
-#[must_use]
-pub(crate) struct Inner<T>(T);
-impl<T> Drop for Inner<T> { fn drop(&mut self) {} }
-#[must_use = "kept"]
-pub struct Marked;
-impl Drop for Marked { fn drop(&mut self) {} }
-pub struct Plain(String);
-pub struct Expanded;
-macro_rules! drop_impl { ($name:ident) => { impl Drop for $name { fn drop(&mut self) {} } }; }
-drop_impl!(Expanded);
-pub mod nested {
-    #[must_use]
-    enum Slot { Empty }
-    impl Drop for Slot { fn drop(&mut self) {} }
-}
-pub fn local() {
-    struct Probe;
-    impl Drop for Probe { fn drop(&mut self) {} }
-}
-pub async fn nested_local() {
-    struct Probe;
-    impl Drop for Probe { fn drop(&mut self) {} }
-}
-"#
+        source
+            .replace("pub struct Guard;", "#[must_use]\npub struct Guard;")
+            .replace("pub(crate) struct Inner", "#[must_use]\npub(crate) struct Inner")
+            .replace("    enum Slot", "    #[must_use]\n    enum Slot")
     );
 
     Ok(())
@@ -108,11 +86,10 @@ pub fn run(lock: &std::sync::Mutex<u8>) -> std::io::Result<()> {
     let directory = support::fixture(source)?;
     let output = support::run(&directory, false, "kiki_let_underscore_guard")?;
     assert!(output.status.success(), "{output:?}");
-    let mut lines: Vec<_> = support::diagnostics(&output, "kiki_let_underscore_guard")
-        .map(|message| message["spans"][0]["line_start"].as_u64().expect("source line"))
-        .collect();
+    assert_eq!(
+        support::diagnostic_lines(&output, "kiki_let_underscore_guard"),
+        [10, 11, 12, 13, 14, 15, 16]
+    );
 
-    lines.sort_unstable();
-    assert_eq!(lines, [10, 11, 12, 13, 14, 15, 16]);
     Ok(())
 }

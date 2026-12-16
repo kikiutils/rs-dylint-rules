@@ -3,6 +3,7 @@ use pathkit::Path;
 use crate::support;
 
 const LINT: &str = "kiki_qualified_apis";
+const DERIVE_MORE: &str = "derive_more={version=\"=2.1.1\",features=[\"debug\"]}";
 const SERDE: &str = "serde={version=\"=1.0.230\",features=[\"derive\"]}";
 const SERDE_JSON: &str = "serde_json=\"=1.0.154\"";
 const TOKIO: &str = "tokio={version=\"=1.54.1\",features=[\"io-util\",\"rt\",\"sync\"]}";
@@ -26,13 +27,7 @@ fn diagnostics(directory: &Path) -> anyhow::Result<Vec<serde_json::Value>> {
 fn assert_fix_sites(directory: &Path, expected: &[(usize, bool)]) -> anyhow::Result<()> {
     let mut sites = Vec::new();
     for message in diagnostics(directory)? {
-        let primary = message["spans"]
-            .as_array()
-            .expect("diagnostic spans")
-            .iter()
-            .find(|span| span["is_primary"] == true)
-            .expect("primary span");
-
+        let primary = support::primary_span(&message);
         let line = usize::try_from(primary["line_start"].as_u64().expect("source line"))?;
         sites.push((line, support::suggestions(&message).next().is_some()));
     }
@@ -244,12 +239,14 @@ fn only_known_derives_and_their_helpers_allow_field_path_fixes() -> anyhow::Resu
     let mut expected = source.clone();
     let mut sites = Vec::new();
     let cases = [
+        (r#"#[derive(derive_more::Debug)] #[debug("record")]"#, true),
+        (r#"#[derive(Debug)] #[cfg_attr(any(), debug("record"))]"#, false),
         (
             "#[derive(Debug, serde::Serialize)] #[serde(rename_all = \"camelCase\")]",
             true,
         ),
         (
-            "#[derive(\n    Debug,\n    serde::Serialize,\n)] #[serde(rename_all = \"camelCase\")]",
+            "#[derive(\n    serde::Serialize,\n    Debug,\n)] #[serde(rename_all = \"camelCase\")]",
             true,
         ),
         (
@@ -282,7 +279,7 @@ fn only_known_derives_and_their_helpers_allow_field_path_fixes() -> anyhow::Resu
         }
     }
 
-    let directory = fixture(&source, &[SERDE, SERDE_JSON])?;
+    let directory = fixture(&source, &[DERIVE_MORE, SERDE, SERDE_JSON])?;
     assert_fix_sites(&directory, &sites)?;
     assert_eq!(apply_fixes(&directory)?, expected);
     Ok(())
@@ -454,6 +451,8 @@ fn unknown_derives_block_fixes_inside_items() -> anyhow::Result<()> {
 pub type Before = Error;
 #[derive(Debug, probe::Observe)]
 pub struct Record { pub error: Option<Error> }
+#[derive(probe::Observe, Debug)]
+pub struct Reversed { pub error: Option<Error> }
 pub type After = Error;
 ";
 
@@ -472,7 +471,7 @@ pub type After = Error;
     )?;
 
     support::dependency(&directory, "probe={path=\"probe\"}")?;
-    assert_fix_sites(&directory, &[(2, true), (4, false), (5, true)])?;
+    assert_fix_sites(&directory, &[(2, true), (4, false), (6, false), (7, true)])?;
     assert_eq!(
         apply_fixes(&directory)?,
         source.replace("= Error;", "= std::io::Error;")

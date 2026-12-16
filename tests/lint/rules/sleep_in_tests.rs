@@ -12,7 +12,7 @@ mod tests {
     use tokio::time::sleep as nap;
     #[test]
     fn thread() { std::thread::sleep(Duration::ZERO); }
-    #[tokio::test]
+    #[tokio::test(start_paused = false)]
     async fn real() {
         tokio::spawn(async { nap(Duration::ZERO).await; });
         tokio::time::sleep_until(tokio::time::Instant::now()).await;
@@ -46,12 +46,7 @@ mod tests {
     support::dependency(&directory, TOKIO)?;
     let output = support::run_with_args(&directory, false, &[LINT], &["--tests"])?;
     assert!(output.status.success(), "{output:?}");
-    let mut lines: Vec<_> = support::diagnostics(&output, LINT)
-        .map(|message| message["spans"][0]["line_start"].as_u64().expect("source line"))
-        .collect();
-
-    lines.sort_unstable();
-    assert_eq!(lines, [7, 10, 11, 16], "{output:?}");
+    assert_eq!(support::diagnostic_lines(&output, LINT), [7, 10, 11, 16], "{output:?}");
     assert!(
         !support::messages(&output).any(|message| message["code"]["code"] == "unfulfilled_lint_expectations"),
         "{output:?}"

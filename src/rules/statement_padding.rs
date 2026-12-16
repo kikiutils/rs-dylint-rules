@@ -18,10 +18,9 @@ use crate::{
 
 rustc_lint_defs::declare_lint! { pub KIKI_STATEMENT_PADDING, Warn, "separate multi-line statements and adjacent items with blank lines" }
 
-// Purely syntactic: the whole module source, including cfg-disabled code.
+// Check cfg-disabled code too.
 pub(super) fn analyze(root: &SyntaxNode, source: &str, mut report: impl FnMut(Issue)) {
-    // Each nested list opens with a brace. Jump past whole literals and comments
-    // so their contents cannot become scopes.
+    // Skip whole tokens so braces in literals and comments cannot open scopes.
     let mut offset = 0;
     let lists = std::iter::from_fn(|| {
         let start = offset + source[offset..].find('{')?;

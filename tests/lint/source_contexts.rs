@@ -28,12 +28,7 @@ fn a_symlink_to_a_module_outside_the_workspace_is_skipped() -> anyhow::Result<()
     assert!(output.status.success(), "{output:?}");
     let diagnostics: Vec<_> = support::diagnostics(&output, lint).collect();
     assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
-    let spans = diagnostics[0]["spans"].as_array().expect("diagnostic spans");
-    let file = spans
-        .iter()
-        .find(|span| span["is_primary"] == true)
-        .and_then(|span| span["file_name"].as_str());
-
+    let file = support::primary_span(&diagnostics[0])["file_name"].as_str();
     assert!(file.is_some_and(|file| file.ends_with(local)), "{diagnostics:?}");
 
     let output = support::run(&directory, true, lint)?;
@@ -54,7 +49,7 @@ fn semantic_rules_preserve_shared_sources_while_padding_can_fix_them() -> anyhow
 use crate::a::Value as Imported;
 use std::fmt;
 pub fn origin() -> &'static str { std::any::type_name::<Imported>() }
-pub fn error() -> Result<(), fmt::Error> { Ok(()) }
+pub fn error() -> Result<(), super::Error> { Ok(()) }
 ";
 
     let fragment = r"{ use crate::a::Value; use std::fmt;
@@ -63,18 +58,30 @@ let _: Result<(), fmt::Error> = Ok(()); 0 }
 ";
 
     let directory = support::fixture_with(
-        r#"#[path = "shared.rs"] pub mod a;
-#[path = "shared.rs"] pub mod c;
+        r#"pub mod a;
+pub mod c;
 pub fn expression() -> u8 { include!("expression.rs") }
 "#,
-        &[("src/shared.rs", shared), ("src/expression.rs", fragment)],
+        &[
+            (
+                "src/a.rs",
+                "pub struct Value; pub use std::io::Error; #[path = \"shared.rs\"] mod shared;",
+            ),
+            (
+                "src/c.rs",
+                "pub use std::fmt::Error; #[path = \"shared.rs\"] mod shared;",
+            ),
+            ("src/shared.rs", shared),
+            ("src/expression.rs", fragment),
+        ],
     )?;
 
     support::dependency(&directory, support::ANYHOW)?;
-    for lint in support::LINTS.iter().filter(|lint| **lint != "kiki_statement_padding") {
+    // `super::Error` resolves differently in each module. Only the unambiguous `Result` gets a diagnostic.
+    for (lint, line) in [("kiki_qualified_apis", 5), ("kiki_import_module_order", 3)] {
         let output = support::run(&directory, true, lint)?;
         assert!(output.status.success(), "{lint}: {output:?}");
-        assert!(support::has_lint(&output, lint), "{lint}: {output:?}");
+        assert_eq!(support::diagnostic_lines(&output, lint), [line], "{lint}: {output:?}");
         assert_eq!(support::read(&directory, "src/shared.rs")?, shared, "{lint}");
         assert_eq!(support::read(&directory, "src/expression.rs")?, fragment, "{lint}");
     }
@@ -99,25 +106,26 @@ fn bom_offsets_point_at_the_original_tokens_and_fixes_preserve_the_prefix() -> a
     for newline in ["\n", "\r\n"] {
         let prefix = format!("\u{feff}// 型別{newline}");
         let first = "pub fn first() {}";
-        let source = format!("{prefix}{first}{newline}pub fn second() {{}}{newline}");
+        let second = "pub fn second() {}";
+        let third = "pub fn third() {}";
+        let source = format!("{prefix}{first}{newline}{second}{newline}{third}{newline}");
         let directory = support::fixture(&source)?;
         let output = support::run(&directory, false, "kiki_statement_padding")?;
         assert!(output.status.success(), "{output:?}");
         let diagnostics: Vec<_> = support::diagnostics(&output, "kiki_statement_padding").collect();
-        assert_eq!(diagnostics.len(), 1, "{output:?}");
-        let primary = diagnostics[0]["spans"]
-            .as_array()
-            .and_then(|spans| spans.iter().find(|span| span["is_primary"] == true))
-            .expect("primary diagnostic span");
-
-        assert_eq!(primary["byte_start"], prefix.len());
-        assert_eq!(primary["byte_end"], prefix.len() + first.len());
+        assert_eq!(diagnostics.len(), 2, "{output:?}");
+        for (message, item) in diagnostics.iter().zip([first, second]) {
+            let primary = support::primary_span(message);
+            let start = source.find(item).expect("function in fixture");
+            assert_eq!(primary["byte_start"], start);
+            assert_eq!(primary["byte_end"], start + item.len());
+        }
 
         let output = support::run(&directory, true, "kiki_statement_padding")?;
         assert!(output.status.success(), "{output:?}");
         assert_eq!(
             support::source(&directory)?,
-            source.replace("pub fn second", "\npub fn second")
+            format!("{prefix}{first}{newline}\n{second}{newline}\n{third}{newline}")
         );
     }
 
