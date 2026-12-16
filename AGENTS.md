@@ -1,4 +1,5 @@
 - Personal lints for the author's repos and dependencies, whose code is mostly AI-written. Ignore adversarial cases (spoofed crates/macros, same-named attribute macros); don't add verification machinery or narrow auto-fix for them. Same-named items from real dependencies (e.g. std vs derive_more `Debug`) must still resolve correctly.
 - Only lints that catch real bugs or auto-fix.
+- Not meant to be silenced per item: source-text lints report at crate level, so local `#[allow]`/`#[expect]` has no effect by design; don't add HIR ids for it.
 - Extend rare syntax only on real need; don't remove existing simple protections just to slim code.
 - Lint: `./lint.sh` (fix: `-f`); never `-a`.
