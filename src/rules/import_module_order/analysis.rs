@@ -62,7 +62,7 @@ fn check_scope(
                     Err(message) => {
                         has_unclassified_import = true;
                         if is_active(node) {
-                            report(Issue::new(node.text_range(), message, None));
+                            report(Issue::new(syntax::range_after_comments(node), message, None));
                         }
 
                         continue;
@@ -87,7 +87,7 @@ fn check_scope(
     let mut violations = entries.iter().filter(|entry| entry.active).filter_map(|entry| {
         let misplaced = entry.group < highest;
         highest = highest.max(entry.group);
-        misplaced.then(|| entry.node.text_range())
+        misplaced.then(|| syntax::range_after_comments(&entry.node))
     });
 
     let Some(first) = violations.next() else { return };

@@ -77,13 +77,6 @@ fn check_pair(source: &str, current: &SyntaxNode, next: &SyntaxNode) -> Option<I
         None
     };
 
-    // Do not highlight ordinary leading comments, which may actually trail the
-    // previous element. Attributes and doc comments remain part of the item.
-    let start = current
-        .children_with_tokens()
-        .find(|element| !matches!(element.kind(), SyntaxKind::WHITESPACE | SyntaxKind::COMMENT))
-        .map_or(current.text_range().start(), |element| element.text_range().start());
-
     let message = match (item, fix.is_some()) {
         (true, true) => "expected a blank line after this item",
         (false, true) => "expected a blank line after this multi-line statement",
@@ -93,11 +86,7 @@ fn check_pair(source: &str, current: &SyntaxNode, next: &SyntaxNode) -> Option<I
         },
     };
 
-    Some(Issue::new(
-        TextRange::new(start, current.text_range().end()),
-        message,
-        fix,
-    ))
+    Some(Issue::new(syntax::range_after_comments(current), message, fix))
 }
 
 // The parser may attach a trailing comment to the next item. Only whitespace tokens can separate elements.

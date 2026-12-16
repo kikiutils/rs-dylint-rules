@@ -111,18 +111,18 @@ fn resolve(_: LocalValue, _: SecondValue, _: Sibling) -> Optional<Ordering> {
 
 #[test]
 fn unsafe_to_reorder_sources_are_diagnosed_without_a_fix() -> anyhow::Result<()> {
-    for (source, count) in [
+    for (source, lines) in [
         (
             "use crate::child::Value;\n#[macro_use] mod child;\nuse std::fmt;\nfn invoke() { child_macro!(); }\n",
-            2,
+            &[2, 3][..],
         ),
         (
             "use {std::fmt::Debug as _, crate::child::ChildTrait as _};\nmod child;\n",
-            1,
+            &[1],
         ),
         (
             "use crate::child::Value;\nmod child;\nuse std::fmt;\n#[cfg(any())] use missing::Item;\n",
-            2,
+            &[2, 3],
         ),
     ] {
         let directory = support::fixture_with(
@@ -133,7 +133,7 @@ fn unsafe_to_reorder_sources_are_diagnosed_without_a_fix() -> anyhow::Result<()>
             )],
         )?;
 
-        assert_eq!(diagnostics_without_suggestions(&directory)?.len(), count, "{source}");
+        assert_eq!(lines_without_suggestions(&directory)?, lines, "{source}");
     }
 
     Ok(())
@@ -197,12 +197,25 @@ fn diagnostics_without_suggestions(directory: &Path) -> anyhow::Result<Vec<serde
     let output = support::run(directory, false, LINT)?;
     assert!(output.status.success(), "{output:?}");
     let messages: Vec<_> = support::diagnostics(&output, LINT).collect();
-    assert!(!messages.is_empty(), "{output:?}");
     for message in &messages {
         assert!(support::suggestions(message).next().is_none(), "{message}");
     }
 
     Ok(messages)
+}
+
+fn lines_without_suggestions(directory: &Path) -> anyhow::Result<Vec<u64>> {
+    let mut lines: Vec<_> = diagnostics_without_suggestions(directory)?
+        .iter()
+        .map(|message| {
+            support::primary_span(message)["line_start"]
+                .as_u64()
+                .expect("source line")
+        })
+        .collect();
+
+    lines.sort_unstable();
+    Ok(lines)
 }
 
 #[test]
@@ -240,35 +253,51 @@ fn ambiguous_import_origins_take_precedence_over_mixed_groups() -> anyhow::Resul
 #[test]
 fn only_a_shared_fix_groups_later_violations_as_labels() -> anyhow::Result<()> {
     let directory = import_fixture()?;
-    for (source, count, labels, suggestions) in [
-        ("use crate::A;\nmod child;\nuse std::io;\n", 1, 1, 1),
-        ("use crate::A;\n// barrier\nmod child;\nuse std::io;\n", 2, 0, 0),
+    // Primary line, label lines, and the number of fixes.
+    type Diagnostic = (u64, &'static [u64], usize);
+
+    let cases: [(&str, &[Diagnostic]); 3] = [
+        ("use crate::A;\nmod child;\nuse std::io;\n", &[(2, &[3], 1)]),
+        (
+            "use crate::A;\n// barrier\nmod child;\nuse std::io;\n",
+            &[(3, &[], 0), (4, &[], 0)],
+        ),
         (
             "macro_rules! generated { () => { use crate::A; use std::fmt; } } generated!();\n",
-            0,
-            0,
-            0,
+            &[],
         ),
-    ] {
+    ];
+
+    for (source, expected) in cases {
         support::write(&directory, "src/case.rs", source)?;
         let output = support::run(&directory, false, LINT)?;
         assert!(output.status.success(), "{output:?}");
-        let diagnostics: Vec<_> = support::diagnostics(&output, LINT).collect();
-        assert_eq!(diagnostics.len(), count, "{source}");
-        for diagnostic in diagnostics {
-            let spans = diagnostic["spans"].as_array().expect("diagnostic spans");
-            assert_eq!(
-                spans.iter().filter(|span| span["is_primary"] == false).count(),
-                labels,
-                "{diagnostic}"
-            );
+        let mut diagnostics: Vec<_> = support::diagnostics(&output, LINT)
+            .map(|diagnostic| {
+                let line = |span: &serde_json::Value| span["line_start"].as_u64().expect("source line");
+                let labels: Vec<_> = diagnostic["spans"]
+                    .as_array()
+                    .expect("diagnostic spans")
+                    .iter()
+                    .filter(|span| span["is_primary"] == false)
+                    .map(line)
+                    .collect();
 
-            let fixes: Vec<_> = support::suggestions(&diagnostic)
-                .map(|span| &span["suggestion_applicability"])
-                .collect();
+                let fixes = support::suggestions(&diagnostic)
+                    .inspect(|span| assert_eq!(span["suggestion_applicability"], "MachineApplicable"))
+                    .count();
 
-            assert_eq!(fixes, vec!["MachineApplicable"; suggestions], "{diagnostic}");
-        }
+                (line(support::primary_span(&diagnostic)), labels, fixes)
+            })
+            .collect();
+
+        diagnostics.sort_unstable();
+        let expected: Vec<_> = expected
+            .iter()
+            .map(|&(line, labels, fixes)| (line, labels.to_vec(), fixes))
+            .collect();
+
+        assert_eq!(diagnostics, expected, "{source}");
     }
 
     Ok(())
@@ -358,24 +387,30 @@ fn reorders_movable_declarations_without_changing_their_text() -> anyhow::Result
 #[test]
 fn comments_unknown_attributes_and_intervening_items_block_edits() -> anyhow::Result<()> {
     let directory = import_fixture()?;
-    for source in [
-        "use crate::A;\n// attached\nuse std::io;\n",
-        "use crate::A; // trailing\nuse std::io;\n",
-        "// leading\nuse crate::A;\nuse std::io;\n",
-        "use crate::A;\nuse std::io; // edge\n",
-        "use crate::A;\n/// documented import\nuse std::io;\n",
-        "/* leading */ use crate::A;\nuse std::io;\n",
-        "/* leading */ pub use crate::A;\npub use std::io;\n",
-        "use crate::A;\n/* attached */ use std::io;\n",
-        "use crate::A; /* trailing */\nuse std::io;\n",
-        "use crate::A;\nuse std::io; /* edge */\n",
-        "use crate::A;\nmod /* module */ child;\nuse std::fmt;\n",
-        "use crate::A;\nfn unrelated() {}\nuse std::io;\n",
-        "#![cfg_attr(any(), token_sensitive)]\nuse crate::A;\nuse std::io;\n",
-        "#[derive(Debug)] struct Record([(); { use crate::A; use std::fmt; 0 }]);\n",
+    for (source, lines) in [
+        ("use crate::A;\n// attached\nuse std::io;\n", &[3][..]),
+        ("use crate::A; // trailing\nuse std::io;\n", &[2]),
+        ("// leading\nuse crate::A;\nuse std::io;\n", &[3]),
+        ("use crate::A;\nuse std::io; // edge\n", &[2]),
+        ("use crate::A;\n/// documented import\nuse std::io;\n", &[2]),
+        ("/* leading */ use crate::A;\nuse std::io;\n", &[2]),
+        ("/* leading */ pub use crate::A;\npub use std::io;\n", &[2]),
+        ("use crate::A;\n/* attached */ use std::io;\n", &[2]),
+        ("use crate::A; /* trailing */\nuse std::io;\n", &[2]),
+        ("use crate::A;\nuse std::io; /* edge */\n", &[2]),
+        ("use crate::A;\nmod /* module */ child;\nuse std::fmt;\n", &[2, 3]),
+        ("use crate::A;\nfn unrelated() {}\nuse std::io;\n", &[3]),
+        (
+            "#![cfg_attr(any(), token_sensitive)]\nuse crate::A;\nuse std::io;\n",
+            &[3],
+        ),
+        (
+            "#[derive(Debug)] struct Record([(); { use crate::A; use std::fmt; 0 }]);\n",
+            &[1],
+        ),
     ] {
         support::write(&directory, "src/case.rs", source)?;
-        diagnostics_without_suggestions(&directory)?;
+        assert_eq!(lines_without_suggestions(&directory)?, lines, "{source}");
     }
 
     Ok(())

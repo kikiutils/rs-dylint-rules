@@ -2,11 +2,23 @@ use ra_ap_syntax::{
     AstNode,
     SyntaxKind,
     SyntaxNode,
+    TextRange,
     ast,
 };
 
 pub(crate) fn has_child(node: &SyntaxNode, kind: SyntaxKind) -> bool {
     node.green().children().any(|child| child.kind().0 == u16::from(kind))
+}
+
+// The parser attaches ordinary leading comments to the next element, even one that trails the
+// previous line, so diagnostics start after them. Attributes and doc comments stay included.
+pub(crate) fn range_after_comments(node: &SyntaxNode) -> TextRange {
+    let start = node
+        .children_with_tokens()
+        .find(|element| !matches!(element.kind(), SyntaxKind::WHITESPACE | SyntaxKind::COMMENT))
+        .map_or(node.text_range().start(), |element| element.text_range().start());
+
+    TextRange::new(start, node.text_range().end())
 }
 
 pub(crate) fn is_scope(node: &SyntaxNode) -> bool {
