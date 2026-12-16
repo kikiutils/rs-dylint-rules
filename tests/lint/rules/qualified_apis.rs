@@ -188,7 +188,7 @@ pub fn text(kind: std::io::ErrorKind) -> String {
 
 #[test]
 fn single_use_sites_become_full_paths() -> anyhow::Result<()> {
-    let cases: [(&str, &[&str], &str, &str); 5] = [
+    let cases: [(&str, &[&str], &str, &str); 6] = [
         (
             "use std::fmt;\npub type Absolute = ::std::result::Result<(), fmt::Error>;\n",
             &[support::ANYHOW],
@@ -223,6 +223,12 @@ pub fn layer() -> Option<fmt::format::Compact> {
             &[TRACING_SUBSCRIBER],
             "= fmt::layer",
             "= tracing_subscriber::fmt::layer",
+        ),
+        (
+            "use std::process::id;\npub struct Hooks { pub id: fn() -> u32 }\npub fn hooks() -> Hooks { Hooks { id } }\n",
+            &[],
+            "Hooks { id }",
+            "Hooks { id: std::process::id }",
         ),
     ];
 
@@ -372,7 +378,7 @@ mod nested { use std::sync::*; type Third = Mutex<u8>; }
 
 #[test]
 fn unsafe_rewrites_are_only_diagnosed() -> anyhow::Result<()> {
-    let cases: [(&str, &[&str], usize); 7] = [
+    let cases: [(&str, &[&str], usize); 8] = [
         (
             "#![no_std]\nextern crate anyhow;\nuse core::fmt::Error;\npub fn check(_: Error) {}\n",
             &[support::ANYHOW],
@@ -395,6 +401,11 @@ fn unsafe_rewrites_are_only_diagnosed() -> anyhow::Result<()> {
         ),
         (
             "use std::process as proc;\npub fn id() -> u32 { proc /* origin */ ::id() }\n",
+            &[],
+            1,
+        ),
+        (
+            "use std::process::id;\npub struct Hooks { pub id: fn() -> u32 }\npub fn hooks() -> Vec<Hooks> { vec![Hooks { id }] }\n",
             &[],
             1,
         ),

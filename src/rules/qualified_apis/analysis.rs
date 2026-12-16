@@ -54,33 +54,39 @@ pub(super) fn analyze(
             continue;
         };
 
-        let rewritable = access.api.can_suggest_root
-            && !access.via_local_module
-            && match spelling {
-                Spelling::Commented => false,
-                Spelling::Plain(node) => {
-                    node.ancestors().all(|node| match node.kind() {
+        let fix = match spelling {
+            Spelling::Plain(node)
+                if access.api.can_suggest_root
+                    && !access.via_local_module
+                    && node.ancestors().all(|node| match node.kind() {
                         SyntaxKind::ATTR | SyntaxKind::MACRO_RULES | SyntaxKind::MACRO_DEF => false,
                         _ => ast::MacroCall::cast(node).is_none_or(|call| expression_macro(&call)),
-                    }) && !protected(&node)
-                        && !scopes.blocks_rewrite(
-                            &node,
-                            access.api.root(),
-                            scope_lookup_name(spelled),
-                            type_import,
-                            local_module_segment,
-                        )
-                },
-            };
+                    })
+                    && !protected(&node)
+                    && !unparsed_field_position(&node, access.path_prefix_range)
+                    && !scopes.blocks_rewrite(
+                        &node,
+                        access.api.root(),
+                        scope_lookup_name(spelled),
+                        type_import,
+                        local_module_segment,
+                    ) =>
+            {
+                let full = access.api.full();
+                Some(Edit {
+                    range: access.path_prefix_range,
+                    replacement: if shorthand_field(&node, access.path_prefix_range) {
+                        format!("{spelled}: {full}")
+                    } else {
+                        full
+                    }
+                    .into(),
+                })
+            },
+            _ => None,
+        };
 
-        report(Issue::new(
-            access.path_prefix_range,
-            access.api.message(),
-            rewritable.then(|| Edit {
-                range: access.path_prefix_range,
-                replacement: access.api.full().into(),
-            }),
-        ));
+        report(Issue::new(access.path_prefix_range, access.api.message(), fix));
     }
 }
 
@@ -120,6 +126,37 @@ fn matching_node(root: &SyntaxNode, range: TextRange, spelled: &str) -> Option<S
             Spelling::Plain(node)
         }
     })
+}
+
+// `Type { name }` must keep its field name once the value becomes a longer path.
+fn shorthand_field(node: &SyntaxNode, range: TextRange) -> bool {
+    node.ancestors()
+        .find_map(ast::PathExpr::cast)
+        .filter(|expression| expression.syntax().text_range() == range)
+        .and_then(|expression| ast::RecordExprField::cast(expression.syntax().parent()?))
+        .is_some_and(|field| field.colon_token().is_none())
+}
+
+// Macro arguments stay unparsed, so `{ name }` or `, name,` may be a shorthand field there.
+fn unparsed_field_position(node: &SyntaxNode, range: TextRange) -> bool {
+    let neighbour = |token: Option<SyntaxToken>, step: fn(&SyntaxToken) -> Option<SyntaxToken>| {
+        successors(token.as_ref().and_then(step), step)
+            .find(|token| !token.kind().is_trivia())
+            .map(|token| token.kind())
+    };
+
+    node.kind() == SyntaxKind::TOKEN_TREE
+        && matches!(
+            neighbour(
+                node.token_at_offset(range.start()).right_biased(),
+                SyntaxToken::prev_token
+            ),
+            Some(SyntaxKind::L_CURLY | SyntaxKind::COMMA)
+        )
+        && matches!(
+            neighbour(node.token_at_offset(range.end()).left_biased(), SyntaxToken::next_token),
+            Some(SyntaxKind::R_CURLY | SyntaxKind::COMMA)
+        )
 }
 
 // Macros that parse their input as Rust expressions or patterns. Others may match
