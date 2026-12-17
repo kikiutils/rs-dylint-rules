@@ -18,7 +18,6 @@ include = [
   "/benches/**",
   "/build.rs",
   "/examples/**",
-  "/rust-toolchain.toml",
   "/src/**",
   "/tests/**",
 ]
